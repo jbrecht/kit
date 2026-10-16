@@ -1,0 +1,17 @@
+{
+  "description": "Hands each kit agent its repo extension from .claude/kit/agents/<name>.md",
+  "hooks": {
+    "SubagentStart": [
+      {
+        "matcher": "^kit:",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/load-extension.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

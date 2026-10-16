@@ -1,0 +1,25 @@
+# kit
+
+Shared agents and skills. Each one is a **core** here, plus an optional **extension** in each repo that uses it, holding what it must know about that repo.
+
+## Agents
+
+| Agent | Use it when | It produces |
+|---|---|---|
+| `kit:probe` | Checking that kit works in a repo, after setting it up or bumping its version | One yes/no line per mechanism: the repo's extension, CLAUDE.md, a project skill, its tools |
+
+## Skills
+
+| Skill | Use it when | It produces |
+|---|---|---|
+| `/kit:probe` | Checking that a kit skill can include the repo's skill extension | Whether `.claude/kit/skills/probe.md` reached the skill |
+
+## Extensions
+
+A repo tailors a shared agent or skill without copying it:
+- **Agent:** `.claude/kit/agents/<name>.md`. kit's `SubagentStart` hook (`hooks/load-extension.sh`) adds it to the agent's context when `kit:<name>` starts. It needs `jq`, which macOS 15 and later ship.
+- **Skill:** `.claude/kit/skills/<name>.md`. The skill includes it with `` !`cat "${CLAUDE_PROJECT_DIR}/.claude/kit/skills/<name>.md" 2>/dev/null || true` ``. Keep the `|| true`: a failing command aborts the whole skill.
+
+On facts about the repo (its checks, defaults, cautions) the extension wins. On the output format, the core wins, because other agents and skills parse it. Each core names the headings its extension may fill in.
+
+A repo that needs something an extension can't change (the agent's `tools`, `model` or preloaded `skills:`) replaces the core with a same-named agent in its own `.claude/agents/`. That's the last resort; the repo's CLAUDE.md says why.

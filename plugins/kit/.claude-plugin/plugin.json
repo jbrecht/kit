@@ -1,0 +1,8 @@
+{
+  "name": "kit",
+  "description": "Shared agents and skills for jbrecht's repos, each repo adding its own knowledge as an extension",
+  "author": {
+    "name": "John Brecht"
+  },
+  "repository": "https://github.com/jbrecht/kit"
+}

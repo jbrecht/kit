@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "jbrecht",
+  "description": "jbrecht's shared Claude Code agents and skills",
+  "owner": {
+    "name": "John Brecht"
+  },
+  "plugins": [
+    {
+      "name": "kit",
+      "description": "Shared agents and skills for jbrecht's repos, each repo adding its own knowledge as an extension",
+      "source": "./plugins/kit"
+    }
+  ]
+}

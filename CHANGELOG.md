@@ -1,0 +1,12 @@
+# Changelog
+
+Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
+
+## v0.1.0
+
+The skeleton, for proving the core-plus-extension mechanism before any real agent moves in.
+- `kit:probe` agent: reports whether the repo's extension, CLAUDE.md, a named project skill and its tools reached it.
+- `/kit:probe` skill: reports whether the repo's skill extension was included.
+- `SubagentStart` hook (`load-extension.sh`): adds `.claude/kit/agents/<name>.md` to every `kit:<name>` agent's context.
+
+Extension headings: none yet.
