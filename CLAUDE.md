@@ -20,6 +20,19 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 - Every skill includes its extension with `|| true` on the `cat`, or a repo without one breaks the skill.
 - Frontmatter: `name`, `description` (when to use it and when not to), `tools` (always including `Skill`). Reviewers leave out `Agent` and editing tools. No `hooks`, `mcpServers` or `permissionMode`; plugin agents ignore them.
 
-## Issues
+## Roadmap
 
-kit issues filed in claude-kit (label `kit`) transfer here with `gh issue transfer` once this repo's roadmap is set up.
+The roadmap is GitHub issues, managed with the `roadmap` skill. Each kind of decision lives in exactly one place:
+- **Labels** say what kind of work: `bug`/`enhancement` plus areas `agents`, `skills`, `hooks`, `docs`. Never priority.
+- **Milestones** are goals worked through in order: kit proven → First-wave agents → Second wave. No milestone means backlog.
+- **Owner:** John, who sets Priority and milestones and approves new issues.
+- **Standing priorities:** never break a repo that already pins kit; umami and tapestry come first.
+- **The "kit Roadmap" Project** (https://github.com/users/jbrecht/projects/4) holds **Priority** (Now/Next/Later) and **Status** (Todo/In Progress/Done). Card order within a column is the sequence.
+- **Blocked-by links** record real dependencies, including ones to claude-kit and the consuming repos. Big issues split into sub-issues.
+- **Why** a decision was made goes in the issue, as a "Decision (John, date)" line or a comment.
+
+New work becomes an issue first (labels, milestone, Status Todo); John sets Priority.
+Starting work on an issue: set its Status to In Progress, and put `Fixes #N` in the PR.
+Change Priority or milestones only with John's approval.
+
+A kit issue filed in claude-kit (label `kit`) moves here with `gh issue transfer`. A transfer keeps blocked-by links and sub-issues, but not the Project card or a milestone kit lacks, and bare `#N` references in the body then point at kit's issues: repoint them.
