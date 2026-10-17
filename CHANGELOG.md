@@ -2,6 +2,14 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.1.1
+
+Setup docs corrected after proving v0.1.0 in umami (#1). No agent, skill or hook changed.
+- A consuming repo must track `.claude/settings.json` in git, and allow `Bash(cat *)` so kit skills can include its extensions.
+- Installing kit once (`claude plugin install kit@jbrecht --scope project`) is a required step, not a fallback.
+
+Extension headings: none.
+
 ## v0.1.0
 
 The skeleton, for proving the core-plus-extension mechanism before any real agent moves in.
