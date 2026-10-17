@@ -18,7 +18,7 @@ Shared agents and skills. Each one is a **core** here, plus an optional **extens
 
 A repo tailors a shared agent or skill without copying it:
 - **Agent:** `.claude/kit/agents/<name>.md`. kit's `SubagentStart` hook (`hooks/load-extension.sh`) adds it to the agent's context when `kit:<name>` starts. It needs `jq`, which macOS 15 and later ship.
-- **Skill:** `.claude/kit/skills/<name>.md`. The skill includes it with `` !`cat "${CLAUDE_PROJECT_DIR}/.claude/kit/skills/<name>.md" 2>/dev/null || true` ``. Keep the `|| true`: a failing command aborts the whole skill.
+- **Skill:** `.claude/kit/skills/<name>.md`. The skill includes it with `` !`cat "${CLAUDE_PROJECT_DIR}/.claude/kit/skills/<name>.md" 2>/dev/null || true` ``. Keep the `|| true`: a failing command aborts the whole skill. The include is a Bash command, so the repo allows `Bash(cat *)`. Where Bash is denied, the skill is refused before `|| true` can help.
 
 On facts about the repo (its checks, defaults, cautions) the extension wins. On the output format, the core wins, because other agents and skills parse it. Each core names the headings its extension may fill in.
 
