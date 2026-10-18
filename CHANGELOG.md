@@ -2,6 +2,14 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.1.2
+
+Upgrade docs corrected after testing a `ref` bump in umami (#1). No agent, skill or hook changed.
+- The pin needs `"autoUpdate": true` beside `source`. Without it, changing `ref` fetches the new tag but leaves the installed kit on the old one.
+- A bump arrives during each person's first interactive session after it, or at once with `claude plugin update kit@jbrecht --scope project`.
+
+Extension headings: none.
+
 ## v0.1.1
 
 Setup docs corrected after proving v0.1.0 in umami (#1). No agent, skill or hook changed.
