@@ -11,6 +11,7 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 - `plugin.json` has no `version`. The pinned tag fixes the content, and Claude Code keys its cache by the commit SHA. A `version` that isn't bumped silently stops updates.
 - Every release adds a `CHANGELOG.md` entry: what changed, and which extension headings a repo may need to change.
 - Semver: a major bump when an existing extension heading or an output contract changes, so a repo's extensions or the agents that parse the output must change too; a minor bump for a new agent, skill or heading; a patch for anything else.
+- Each person runs one kit in all their checkouts, whatever each one pins (#1). So a minor or patch release must still work with every repo's existing extensions. A major release's changelog entry tells everyone to run `claude plugin update kit@jbrecht --scope project` and merge `main` into their open worktrees.
 
 ## Writing cores
 

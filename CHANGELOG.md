@@ -2,6 +2,14 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.1.3
+
+Upgrade docs corrected after testing two worktrees on different tags (#1). No agent, skill or hook changed.
+- kit's version is per person, not per branch. Each person has one installed kit, and every checkout that enables it runs that one, so `ref` is changed on `main` only.
+- After a major release, everyone runs `claude plugin update kit@jbrecht --scope project` and merges `main` into their open worktrees.
+
+Extension headings: none.
+
 ## v0.1.2
 
 Upgrade docs corrected after testing a `ref` bump in umami (#1). No agent, skill or hook changed.
