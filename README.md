@@ -23,7 +23,7 @@ kit's version is per person, not per branch. You have one installed kit, and eve
 - **After a major release,** everyone updates straight away and merges `main` into their open worktrees, because a worktree still on the old extensions would otherwise run them with the new core.
 - **Don't pin a different `ref` on a branch.** To try an unreleased kit, use `--plugin-dir` (below).
 
-Each person needs read access to `jbrecht/kit` and git credentials Claude Code can use (`gh auth login`, then `gh auth setup-git`). Then install kit once: `claude plugin install kit@jbrecht --scope project`, or `/plugin` → kit → project scope. Starting a session registers the marketplace but doesn't install kit, at least in a folder that's already trusted.
+Each person needs read access to `jbrecht/kit` and git credentials Claude Code can use (`gh auth login`, then `gh auth setup-git`). Then install kit once: `claude plugin install kit@jbrecht --scope project`, or `/plugin` → kit → project scope. Starting a session doesn't install kit, even on a machine that has never had it. Until the install, `/plugin` shows kit with the error `Plugin "kit" not cached`.
 
 ## Trying unreleased changes
 
