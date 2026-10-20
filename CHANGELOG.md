@@ -5,8 +5,11 @@ Each release says what changed and which extension headings a repo may need to a
 ## v0.2.0
 
 - `kit:code-reviewer` agent: pre-commit review of everything not yet on the base branch, with Blocker / Should fix / Nit findings, Routed, Outside this diff and a one-line verdict (#6). Built from the five repos' copies; the ledger is in claude-kit's `docs/migration/code-reviewer.md`.
+- `/kit:review` skill: classifies a change as trivial, ordinary or risky, names the reviewers in one line, runs them in parallel scoped to the diff, re-runs only the reviewer whose finding was acted on, caps the rounds, and sorts each finding into fix, file or drop (#3). Without a routing table it picks code-reviewer alone.
 
-Extension headings: new optional `.claude/kit/agents/code-reviewer.md`, with *Repo context*, *Files to read*, *Stack cautions*, *What to check*, *Skills to load*, *Defaults* (base branch, paths to skip, fast checks) and *Extra output*. Without *Defaults*, it diffs against origin's default branch and runs no checks.
+Extension headings:
+- New optional `.claude/kit/agents/code-reviewer.md`, with *Repo context*, *Files to read*, *Stack cautions*, *What to check*, *Skills to load*, *Defaults* (base branch, paths to skip, fast checks) and *Extra output*. Without *Defaults*, it diffs against origin's default branch and runs no checks.
+- New optional `.claude/kit/skills/review.md`, with `## Routing table` and `## Tier changes`.
 
 ## v0.1.3
 

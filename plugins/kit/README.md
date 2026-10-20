@@ -14,6 +14,7 @@ Shared agents and skills. Each one is a **core** here, plus an optional **extens
 | Skill | Use it when | It produces |
 |---|---|---|
 | `/kit:probe` | Checking that a kit skill can include the repo's skill extension | Whether `.claude/kit/skills/probe.md` reached the skill |
+| `/kit:review` | Before committing a change, when someone says "review this", or at do-issue's review step | A one-line choice of reviewers (often one or none), the reviewers run in parallel, a stop rule for re-runs, and each finding sorted into fix, file or drop |
 
 ## Extensions
 
