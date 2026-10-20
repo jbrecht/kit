@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.2.0
+
+- `/kit:review` skill: classifies a change as trivial, ordinary or risky, names the reviewers in one line, runs them in parallel scoped to the diff, re-runs only the reviewer whose finding was acted on, caps the rounds, and sorts each finding into fix, file or drop (#3). Without a routing table it picks code-reviewer alone.
+
+Extension headings: new optional `.claude/kit/skills/review.md`, with `## Routing table` and `## Tier changes`.
+
 ## v0.1.3
 
 Upgrade docs corrected after testing two worktrees on different tags (#1). No agent, skill or hook changed.
