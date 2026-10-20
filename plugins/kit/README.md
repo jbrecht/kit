@@ -6,6 +6,7 @@ Shared agents and skills. Each one is a **core** here, plus an optional **extens
 
 | Agent | Use it when | It produces |
 |---|---|---|
+| `kit:code-reviewer` | Before committing an ordinary or risky code change; not for docs-only changes or an in-depth security review | A two-sentence summary, Blocker / Should fix / Nit findings on the diff, Routed, Outside this diff, and a one-line verdict |
 | `kit:probe` | Checking that kit works in a repo, after setting it up or bumping its version | One yes/no line per mechanism: the repo's extension, CLAUDE.md, a project skill, its tools |
 
 ## Skills
