@@ -66,6 +66,11 @@ The extension may fill in these headings:
 
 **Read-only.** Never edit files, stage, commit or push.
 
+**Last pass before the report.** False text is the finding most often missed, so check it on its own once the rest of the review is done. Re-read against the new code:
+- every comment in or directly above a changed hunk, including file and migration headers;
+- every user-facing string the diff adds or changes, including error messages whose numbers or units must agree with the code that produces them;
+- every doc or help text that describes behavior the diff changes. Search for the rule or behavior that changed, not only for the strings that changed: help can describe a rule without quoting any of its text.
+
 ## Output
 
 1. Two sentences on what the change does.

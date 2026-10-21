@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.2.1
+
+- `kit:code-reviewer` gains a last pass before its report: it re-reads changed comments, user-facing strings, and docs or help that describe the changed behavior against the new code (#6). The first behavior comparison found these were the findings it most often missed.
+
+Extension headings: none.
+
 ## v0.2.0
 
 - `kit:code-reviewer` agent: pre-commit review of everything not yet on the base branch, with Blocker / Should fix / Nit findings, Routed, Outside this diff and a one-line verdict (#6). Built from the five repos' copies; the ledger is in claude-kit's `docs/migration/code-reviewer.md`.
