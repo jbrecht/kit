@@ -2,6 +2,20 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.5.0
+
+- `/kit:roadmap` skill: the roadmap skill, moved from each person's `~/.claude/skills/roadmap/` into kit so it's versioned (#2). Its `roadmap.sh` now:
+  - passes `gh`'s own errors through, and prints the reset times when GitHub refuses a call;
+  - takes several issues in one `set` (`set 3 4 5 Status Todo`), looking the Project and field ids up once and pacing the writes;
+  - names a blocker from another repo as `owner/repo#N`;
+  - adds `roadmap.sh limit`, which shows whether GitHub is accepting calls.
+  - `plan`'s "not on the Project" check now looks only at this repo's issues, so a shared Project no longer hides one repo's issue behind another's of the same number.
+- Agents that preloaded `roadmap` preload `kit:roadmap` instead (`skills: [kit:roadmap]`). The product-manager template in `references/` says so.
+
+Extension headings: new optional `.claude/kit/skills/roadmap.md`, with `## Notes`.
+
+After upgrading, delete your personal copy at `~/.claude/skills/roadmap/` once every repo you use it in has kit at this release.
+
 ## v0.4.0
 
 - `kit:trust-safety-reviewer` agent: trust, safety and privacy review of interpersonal features, before code or on a diff, for authorized-but-harmful use (#8). Every finding is a harm scenario. It shares security-reviewer's Critical / High / Medium / Low definitions, with one line on reading them for harm between users. Built from umami's copy; the ledger is in claude-kit's `docs/migration/trust-safety-reviewer.md`.
