@@ -8,6 +8,7 @@ Shared agents and skills. Each one is a **core** here, plus an optional **extens
 |---|---|---|
 | `kit:code-reviewer` | Before committing an ordinary or risky code change; not for docs-only changes or an in-depth security review | A two-sentence summary, Blocker / Should fix / Nit findings on the diff, Routed, Outside this diff, and a one-line verdict |
 | `kit:security-reviewer` | A change touches auth, access control, endpoints, payments or webhooks, untrusted input, migrations or RLS, or secrets; or to audit a feature area. Not for authorized-but-harmful use (trust-safety-reviewer) | Critical / High / Medium / Low findings, each with its exploit path and fix; Checked, no issues; Outside this diff; Unverified concerns |
+| `kit:trust-safety-reviewer` | An interpersonal feature, one user acting on, asserting about or exposing another, as a plan before code or as a diff. Not for unauthorized access (security-reviewer) | Critical / High / Medium / Low harm scenarios (A → B → harm) with product, schema or flow fixes; Checked, no issues; Outside this diff; Unverified concerns |
 | `kit:probe` | Checking that kit works in a repo, after setting it up or bumping its version | One yes/no line per mechanism: the repo's extension, CLAUDE.md, a project skill, its tools |
 
 ## Skills

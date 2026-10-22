@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.4.0
+
+- `kit:trust-safety-reviewer` agent: trust, safety and privacy review of interpersonal features, before code or on a diff, for authorized-but-harmful use (#8). Every finding is a harm scenario. It shares security-reviewer's Critical / High / Medium / Low definitions, with one line on reading them for harm between users. Built from umami's copy; the ledger is in claude-kit's `docs/migration/trust-safety-reviewer.md`.
+
+Extension headings: new optional `.claude/kit/agents/trust-safety-reviewer.md`, with *Repo context*, *Files to read*, *Stack cautions*, *What to check*, *Skills to load*, *Defaults* (base branch, paths to skip) and *Extra output*.
+
 ## v0.3.0
 
 - `kit:security-reviewer` agent: application security review of a diff or feature area for unauthorized access, with every finding traced to an exploit path; Critical / High / Medium / Low; Checked, no issues; Outside this diff; Unverified concerns (#7). Built from four repos' copies; the ledger is in claude-kit's `docs/migration/security-reviewer.md`. It never runs checks itself.
