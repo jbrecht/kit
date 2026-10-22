@@ -8,6 +8,7 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 
 - Changes go through PRs; John merges.
 - A release is a tag (`vX.Y.Z`) on `main`, made after the PR merges. Never move or delete a tag: consuming repos pin to it, and there's no other pin.
+- kit pins its own latest release in `.claude/settings.json`, like any consuming repo. To try unreleased changes, start a session with `claude --plugin-dir plugins/kit`.
 - `plugin.json` has no `version`. The pinned tag fixes the content, and Claude Code keys its cache by the commit SHA. A `version` that isn't bumped silently stops updates.
 - Every release adds a `CHANGELOG.md` entry: what changed, and which extension headings a repo may need to change.
 - Semver: a major bump when an existing extension heading or an output contract changes, so a repo's extensions or the agents that parse the output must change too; a minor bump for a new agent, skill or heading; a patch for anything else.
@@ -23,7 +24,7 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 
 ## Roadmap
 
-The roadmap is GitHub issues, managed with the `roadmap` skill. Each kind of decision lives in exactly one place:
+The roadmap is GitHub issues, managed with the `kit:roadmap` skill. Each kind of decision lives in exactly one place:
 - **Labels** say what kind of work: `bug`/`enhancement` plus areas `agents`, `skills`, `hooks`, `docs`. Never priority.
 - **Milestones** are goals worked through in order: kit proven → First-wave agents → Second wave. No milestone means backlog.
 - **Owner:** John, who sets Priority and milestones and approves new issues.

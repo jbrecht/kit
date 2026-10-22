@@ -1,0 +1,135 @@
+---
+name: roadmap
+description: Plan and track a repo's work in GitHub itself, with issues, labels, milestones, a "<Repo> Roadmap" Project (Priority Now/Next/Later, Status Todo/In Progress/Done, Plan/Working/Goals/Bugs views), blocked-by links and sub-issues. Use it to set this up in a new repo, and whenever you groom a backlog, decide what to work on next, file or shape an issue, start or finish work on an issue, or record a product decision. Use it even when the user just says "what's next?", "file an issue for that", "add this to the roadmap" or "let's pick up #12", and in any repo whose CLAUDE.md has a "Roadmap" section.
+---
+
+# Roadmap in GitHub
+
+The plan for a repo lives in GitHub, not in notes, docs or memory. Each kind of decision has
+exactly one home, so nothing drifts and anyone (human or agent) can read the current plan with
+`gh`:
+
+| Decision | Lives in | Notes |
+|---|---|---|
+| What kind of work | **Labels** | `bug` or `enhancement`, plus 3–6 area labels. Never priority. |
+| Which goal it serves | **Milestones** | Goals worked through in order (milestone number = order). No milestone = backlog. |
+| How urgent | **Project field Priority** | Now / Next / Later. Card order within a column is the sequence. |
+| Where it stands | **Project field Status** | Todo / In Progress / Done. Closing the issue moves it to Done. |
+| What must come first | **Blocked-by links** | Real dependencies only. |
+| How big | **Sub-issues** | Split big issues instead of writing long checklists. |
+| Why | **The issue itself** | A `Decision (<Owner>, YYYY-MM-DD): …` line in the body, or a comment. |
+
+Restating the plan anywhere else (CLAUDE.md, memory, a doc) creates a second copy that goes
+stale. Point to GitHub instead.
+
+The repo's `CLAUDE.md` has a short roadmap section (usually headed "Roadmap") naming the
+owner, the Project, the milestones in order, the area labels and any **standing priorities**
+(for example "data safety comes first"). Read it first. A repo's product-manager agent may add
+product context of its own. If there's no such section, run `roadmap.sh project` to find a
+linked Project; if there is none, the repo isn't set up yet (see Setup).
+
+A repo can add notes for this skill in `.claude/kit/skills/roadmap.md`, under `## Notes`. They appear here; the CLAUDE.md Roadmap section stays the main source.
+
+--- start of repo extension ---
+!`cat "${CLAUDE_PROJECT_DIR}/.claude/kit/skills/roadmap.md" 2>/dev/null || true`
+--- end of repo extension ---
+
+## Who decides what
+
+The **owner** (named in the Roadmap section) sets Priority, assigns milestones, and approves
+new issues proposed by agents. Agents may:
+- set Status (In Progress when work starts),
+- file an issue the owner asked for, or a draft the owner approved,
+- add the issue to the Project at Status Todo, with labels and a milestone if one obviously
+  fits (say which one you chose),
+- record blocked-by links and sub-issues that the owner has agreed to.
+
+Agents propose, but don't make, changes to Priority, milestones, card order, or closing
+issues. Write proposals as `#N → field → new value — reason` so the owner can approve them in
+one pass. This keeps the owner in charge of sequence, which is the point of the whole system.
+
+## Everyday operations
+
+`roadmap.sh` below means `${CLAUDE_PLUGIN_ROOT}/skills/roadmap/scripts/roadmap.sh`; the
+references say `roadmap.sh` for the same path. Run it from inside the repo: it finds the
+repo's Project and its field ids itself, so never hardcode Project or field ids. When GitHub
+refuses a call, it prints `gh`'s own error and the rate-limit reset time.
+
+**Read the plan:**
+```bash
+roadmap.sh plan          # open issues in board order: Priority, Status, milestone, labels, days idle,
+                         # comments, sub-issues, open blockers, PRs and branches; then issues not on the board
+roadmap.sh milestones    # goals in order, with open/closed counts
+roadmap.sh issues        # every open issue with its body
+gh issue view N --comments
+```
+
+**New work comes up** (a bug, a follow-up, an idea mid-task): file an issue rather than doing
+it on the spot, unless the owner says otherwise. Folding it into the current change hides it
+from the plan. Search for duplicates first (`gh issue list --state all --search "<terms>"`).
+Then:
+```bash
+gh issue create --title "…" --label enhancement,<area> --milestone "<Goal>" --body-file body.md
+roadmap.sh set N Status Todo        # adds it to the Project if needed
+roadmap.sh set 3 4 5 Status Todo    # several issues in one call: ids looked up once, writes paced
+```
+Leave Priority empty for the owner, and tell them it's waiting for one.
+
+**Issue body format:**
+```markdown
+As a <user who…>, I want <…>, so that <…>.
+
+**Decision (<Owner>, YYYY-MM-DD):** <only if one was made>
+
+## Context
+- What exists today, with file references.
+
+## Acceptance criteria
+- [ ] Observable outcome
+- [ ] Open question: <design question the owner must answer>
+```
+
+**Start work on an issue:** `roadmap.sh set N Status "In Progress"`, then work on a branch.
+Put `Fixes #N` in the PR description so merging closes the issue and the Project moves it to Done.
+
+**Record a dependency or split:**
+```bash
+roadmap.sh block N M     # N is blocked by M
+roadmap.sh sub P C       # C becomes a sub-issue of P
+```
+
+**Record a decision:** add a `Decision (<Owner>, YYYY-MM-DD): …` line to the issue body
+(`gh issue edit N --body-file …`) or a comment (`gh issue comment N`). Use the date the owner
+decided it.
+
+## GitHub rate limits (a hard rule)
+
+Every session, agent and tool on the owner's GitHub account shares one rate limit. A burst of
+writes trips GitHub's secondary limit, which then refuses calls from *all* of them, other
+repos' sessions included, for up to an hour. A bulk filing once locked every session out for about 30 minutes. So:
+
+- **Pace every write.** Wait at least a second between GitHub writes: creating or editing an
+  issue, comments, labels, milestones, Project item adds and field sets, blocked-by and
+  sub-issue links. Never run writes in parallel or in a tight loop.
+- **Use REST where you can.** Issues, comments, closing, sub-issues and blocked-by links all
+  work through `gh api repos/…`. Only Project fields (Priority, Status) need GraphQL, which is
+  the scarcer budget.
+- **Plan big runs.** A run with more than about 20 writes (filing a backlog, setting a
+  board's priorities) states its write count first and paces itself throughout.
+- **Treat a refusal as a stop sign.** A rate-limit message, or the misleading "unknown owner
+  type" from `gh project`, means stop writing. Don't retry in a loop: every retry extends the
+  block.
+  - Check every few minutes with `roadmap.sh limit`: it makes one one-point query to see
+    whether calls are accepted, and prints the reset times.
+  - Tell the owner what happened and when it should clear. The `remaining` count can't be
+    trusted while the secondary limit is on.
+
+## Setup and grooming
+
+- **Setting up a repo** (no Project, labels or milestones yet, or the owner asks for "a
+  roadmap like another repo's"): read `references/setup.md` and follow it.
+- **Grooming the backlog or deciding what's next** (the product-manager role): read
+  `references/grooming.md`. It covers the ingest, verifying issues against the code,
+  Now/Next/Later proposals, issue budgets and the decisions report.
+- **Giving a repo a product-manager subagent:** `references/product-manager-agent.md` is a
+  template that preloads this skill.
