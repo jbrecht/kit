@@ -131,5 +131,5 @@ repos' sessions included, for up to an hour. A bulk filing once locked every ses
 - **Grooming the backlog or deciding what's next** (the product-manager role): read
   `references/grooming.md`. It covers the ingest, verifying issues against the code,
   Now/Next/Later proposals, issue budgets and the decisions report.
-- **Giving a repo a product-manager subagent:** `references/product-manager-agent.md` is a
-  template that preloads this skill.
+- **Giving a repo a product manager:** use kit's `kit:product-manager`, which preloads this
+  skill. `references/product-manager-agent.md` is the template for its repo extension.
