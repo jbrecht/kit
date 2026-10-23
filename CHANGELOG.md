@@ -2,6 +2,13 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.6.0
+
+- `kit:product-manager` agent: grooms the repo's GitHub backlog through `kit:roadmap`, which it preloads (#9). It proposes plan changes and at most two issue drafts for the person to approve, surfaces blocking decisions, and never edits or closes issues. Built from six repos' copies; the ledger is in claude-kit's `docs/migration/product-manager.md`.
+- `kit:roadmap`: `references/product-manager-agent.md` is now a template for `kit:product-manager`'s repo extension, not a whole agent to copy. Standing priorities stay in the CLAUDE.md Roadmap section.
+
+Extension headings: new optional `.claude/kit/agents/product-manager.md`, with *Repo context*, *Files to read*, *Stack cautions*, *What to check*, *Skills to load*, *Defaults* and *Extra output*. A repo replacing its own product-manager moves its product context there, and its standing priorities to CLAUDE.md's Roadmap section.
+
 ## v0.5.0
 
 - `/kit:roadmap` skill: the roadmap skill, moved from each person's `~/.claude/skills/roadmap/` into kit so it's versioned (#2). Its `roadmap.sh` now:

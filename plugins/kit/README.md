@@ -6,6 +6,7 @@ Shared agents and skills. Each one is a **core** here, plus an optional **extens
 
 | Agent | Use it when | It produces |
 |---|---|---|
+| `kit:product-manager` | Grooming the backlog, deciding what's next, shaping an idea into issues, surfacing the decisions that block work; not for writing or reviewing code | A Now / Next / Later / close table with proposed plan changes, up to two issue drafts for approval, and the decisions only the owner can make |
 | `kit:code-reviewer` | Before committing an ordinary or risky code change; not for docs-only changes or an in-depth security review | A two-sentence summary, Blocker / Should fix / Nit findings on the diff, Routed, Outside this diff, and a one-line verdict |
 | `kit:security-reviewer` | A change touches auth, access control, endpoints, payments or webhooks, untrusted input, migrations or RLS, or secrets; or to audit a feature area. Not for authorized-but-harmful use (trust-safety-reviewer) | Critical / High / Medium / Low findings, each with its exploit path and fix; Checked, no issues; Outside this diff; Unverified concerns |
 | `kit:trust-safety-reviewer` | An interpersonal feature, one user acting on, asserting about or exposing another, as a plan before code or as a diff. Not for unauthorized access (security-reviewer) | Critical / High / Medium / Low harm scenarios (A → B → harm) with product, schema or flow fixes; Checked, no issues; Outside this diff; Unverified concerns |
