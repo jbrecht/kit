@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.7.0
+
+- `kit:qa-engineer` agent: audits test coverage of a feature area or a diff, walking each journey as each kind of user and their clumsy and hostile variants, and proposes a P0 / P1 / P2 test plan (#10). It mutates code to check that a test is real, and writes tests only when asked, proving each new one can fail. Its tools include `mcp__chrome-devtools` for live pages; it runs without them where a repo has no such server. Built from four repos' copies; the ledger is in claude-kit's `docs/migration/qa-engineer.md`.
+
+Extension headings: new optional `.claude/kit/agents/qa-engineer.md`, with *Repo context* (users and test tiers), *Files to read*, *Stack cautions*, *What to check*, *Skills to load* (a repo's old `skills:` preloads go here), *Defaults* (base branch, test and coverage commands) and *Extra output*.
+
 ## v0.6.0
 
 - `kit:product-manager` agent: grooms the repo's GitHub backlog through `kit:roadmap`, which it preloads (#9). It proposes plan changes and at most two issue drafts for the person to approve, surfaces blocking decisions, and never edits or closes issues. Built from six repos' copies; the ledger is in claude-kit's `docs/migration/product-manager.md`.
