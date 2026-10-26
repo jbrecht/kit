@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.9.0
+
+- `kit:release-engineer` agent: the ship gate before a PR opens (#12). It checks the diff against the issue's acceptance criteria (met, unmet, scope creep), runs the fast checks and the targeted slow tests, reconciling the run to the expected count, and lists what merge and deploy require: migrations, env vars, one-way steps, rollback. It loads `kit:review` to check that the reviewers the diff requires ran on the final commit; a missing review, or no account of one, is a NO-GO unless review was waived. It returns GO or NO-GO and never edits. Built from umami's copy; the ledger is in claude-kit's `docs/migration/release-engineer.md`.
+
+Extension headings: new optional `.claude/kit/agents/release-engineer.md`, with *Repo context* (where code and tests live), *Files to read*, *Stack cautions*, *What to check* (how source maps to tests, what merging triggers), *Skills to load* (a repo's old `skills:` preloads go here), *Defaults* (base branch, check and test commands, whether anything runs tests after you) and *Extra output*.
+
 ## v0.8.0
 
 - `kit:designer` agent: critiques what users see, on a plan before code, a diff, or a named page, flow or artifact (#11). It judges the rendered output, not the code: screenshots of an app, a CLI's real output, frames of a video. It tags each finding Blocker / Should fix / Nit and splits quick wins from design decisions. It changes nothing unless asked. Its tools include `mcp__chrome-devtools` for live pages; it runs without them where a repo has no such server. Built from three repos' copies; the ledger is in claude-kit's `docs/migration/designer.md`.
