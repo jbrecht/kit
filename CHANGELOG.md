@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.8.0
+
+- `kit:designer` agent: critiques what users see, on a plan before code, a diff, or a named page, flow or artifact (#11). It judges the rendered output, not the code: screenshots of an app, a CLI's real output, frames of a video. It tags each finding Blocker / Should fix / Nit and splits quick wins from design decisions. It changes nothing unless asked. Its tools include `mcp__chrome-devtools` for live pages; it runs without them where a repo has no such server. Built from three repos' copies; the ledger is in claude-kit's `docs/migration/designer.md`.
+
+Extension headings: new optional `.claude/kit/agents/designer.md`, with *Repo context* (the product, its surfaces and users), *Files to read* (design system, recorded decisions), *Stack cautions*, *What to check*, *Skills to load* (a repo's old `skills:` preloads go here), *Defaults* (base branch, how to capture output) and *Extra output*.
+
 ## v0.7.0
 
 - `kit:qa-engineer` agent: audits test coverage of a feature area or a diff, walking each journey as each kind of user and their clumsy and hostile variants, and proposes a P0 / P1 / P2 test plan (#10). It mutates code to check that a test is real, and writes tests only when asked, proving each new one can fail. Its tools include `mcp__chrome-devtools` for live pages; it runs without them where a repo has no such server. Built from four repos' copies; the ledger is in claude-kit's `docs/migration/qa-engineer.md`.
