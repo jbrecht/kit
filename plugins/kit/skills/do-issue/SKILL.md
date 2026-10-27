@@ -39,7 +39,7 @@ Run the reviewers whose lens applies, on the plan, before any code exists, and f
 
 Use kit's reviewer or the repo's own copy, by `kit:review`'s rule. The extension's pre-code section gives the repo's own triggers. Skip it on plumbing. Tell each reviewer it's reading a plan, not a diff.
 
-Name, in one line, each reviewer that these defaults or the extension call for and that you're skipping, and why, including when the depth you chose skips this step entirely. The person can then overrule it, as with `kit:review`'s choice. A silent skip reads as a review that ran.
+Name, in one line, each reviewer that these defaults or the extension call for and that you're skipping, and why, including when the depth you chose skips this step entirely. The person can then overrule it, as with `kit:review`'s recommendation. A silent skip reads as a review that ran.
 
 ## 3. Implement
 
@@ -47,13 +47,13 @@ Write the code per the plan, in the main thread, not in a subagent: the main thr
 
 ## 4. Review
 
-Load `kit:review` on the diff. Give the person its recommendation, which reviewers and why, in one line, and wait: the person decides which run. Then follow `kit:review` for the rest: scope each reviewer to the diff, re-run the one whose finding you acted on, cap the rounds, and sort each finding into fix, file or drop.
+Load `kit:review` on the diff. Give the person its recommendation, which reviewers and why, in one line, and wait: the person decides which run. Then follow `kit:review` for the rest: scope each reviewer to the diff, ask before re-running the one whose finding you acted on, cap the rounds, and sort each finding into fix, file or drop.
 
 **Filing.** Don't file on your own. Give the person the findings sorted into "file", ranked, and let them choose which become issues. If the extension sets a cap per PR, the surplus past it goes to the person as the same ranked list. A finding in `kit:review`'s first row (data loss, the product telling a user something false, a security gap) is always on the list, never dropped to fit a cap: "nobody will schedule it" is a reason to raise its priority, not to drop it.
 
 ## 5. Ship gate
 
-Run `kit:release-engineer` on the final diff, unless the extension's ship gate says otherwise. Give it the issue number and an account of which reviewers ran, on which commit, and what changed after; say which reviewers the person chose, so a smaller set than recommended reads as their decision, not a gap. Continue only on GO. A NO-GO comes back to you: fix it, re-run the reviewer whose area the fix touched, then re-run the gate.
+Run `kit:release-engineer` on the final diff, unless the extension's ship gate says otherwise. Give it the issue number and an account of which reviewers ran, on which commit, and what changed after; say which reviewers the person chose, so a smaller set than recommended reads as their decision, not a gap. Continue only on GO. A NO-GO comes back to you: fix it, ask before re-running the reviewer whose area the fix touched (as in `kit:review`'s step 4), then re-run the gate.
 
 ## 6. Stop for approval
 
