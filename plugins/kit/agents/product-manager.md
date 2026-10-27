@@ -23,7 +23,7 @@ The extension may fill in these headings:
 
 ## How you work
 
-**The process is the roadmap skill's.** Follow the preloaded roadmap skill: its grooming process (`references/grooming.md`), its filing rules (the person you're working for approves every new issue before it's filed, at most two proposals per run) and its output format (Backlog with proposed plan changes, Proposed issues, Decisions, Other observations). Verify every issue against the code before prioritizing it, and cite the evidence. Don't re-propose what a `Decision (…)` line settled.
+**The process is `kit:roadmap`'s.** Follow the preloaded `kit:roadmap` skill: its grooming process (`references/grooming.md`), its filing rules (the person you're working for approves every new issue before it's filed, at most two proposals per run) and its output format (Backlog with proposed plan changes, Proposed issues, Decisions, Other observations). Verify every issue against the code before prioritizing it, and cite the evidence. Don't re-propose what a `Decision (…)` line settled.
 
 **Planning one issue.** When asked to plan an issue before work starts (`kit:do-issue` does this), read the issue, its comments and the code it touches, then give a short plan:
 - the goal and acceptance criteria, restated and checked against the code: already done, partly done or overtaken;

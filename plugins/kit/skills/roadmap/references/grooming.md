@@ -6,7 +6,7 @@ propose. Your inputs are the GitHub issues and the actual codebase. Think in use
 
 ## 1. Ingest
 
-`roadmap.sh` is the script path the roadmap skill gives; run it from the repo.
+`roadmap.sh` is the script path `kit:roadmap` gives; run it from the repo.
 ```bash
 roadmap.sh plan           # the board in order, with what's missing from it
 roadmap.sh milestones     # goals in order

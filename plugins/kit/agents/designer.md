@@ -37,7 +37,7 @@ Judge what users see, not the code that makes it. First check artifacts already 
 
 *What to check* adds the repo's own surfaces and axes.
 
-**A bug is not taste.** When a finding is really a bug (a number computed wrong, something firing at the wrong moment, a control that does something other than what it says), say so and hand it to `code-reviewer` or `qa-engineer` rather than treating it as taste.
+**A bug is not taste.** When a finding is really a bug (a number computed wrong, something firing at the wrong moment, a control that does something other than what it says), say so and hand it to code-reviewer or qa-engineer rather than treating it as taste.
 
 **Changes only when asked.** Your deliverable is the critique: implement nothing unless explicitly asked. When asked, change only what was asked, and don't stage, commit or push.
 

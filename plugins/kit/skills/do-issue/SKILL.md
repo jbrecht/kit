@@ -33,9 +33,9 @@ The moment you're handed it, before planning, mark it taken so nobody else start
 ## 2. Review the plan before code
 
 Run the reviewers whose lens applies, on the plan, before any code exists, and fold their concerns into it. Design and security problems are cheap to fix up front and expensive after, and consent and visibility rules are the hardest to retrofit once the schema and flows exist. By default:
-- `designer` when the change alters what users see;
-- `security-reviewer` when it touches auth, access control, payments, untrusted input or secrets;
-- `trust-safety-reviewer` when one user acts on, asserts about or exposes another.
+- designer when the change alters what users see;
+- security-reviewer when it touches auth, access control, payments, untrusted input or secrets;
+- trust-safety-reviewer when one user acts on, asserts about or exposes another.
 
 Use kit's reviewer or the repo's own copy, by `kit:review`'s rule. The extension's pre-code section gives the repo's own triggers. Skip it on plumbing. Tell each reviewer it's reading a plan, not a diff.
 

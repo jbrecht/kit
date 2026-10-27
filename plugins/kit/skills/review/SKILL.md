@@ -1,6 +1,6 @@
 ---
 name: review
-description: Recommends which reviewers a code change needs, runs the ones the person agrees to, says when to stop, and sorts what they find into fix, file or drop. Use before committing a change, when the person you're working for says "review this", and at do-issue's review step. Not for reviewing a plan before code exists, and not when the person has already named the reviewer to run.
+description: Recommends which reviewers a code change needs, runs the ones the person agrees to, says when to stop, and sorts what they find into fix, file or drop. Use before committing a change, when the person you're working for says "review this", and at `kit:do-issue`'s review step. Not for reviewing a plan before code exists, and not when the person has already named the reviewer to run.
 ---
 
 # Choosing reviewers

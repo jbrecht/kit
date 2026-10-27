@@ -93,7 +93,7 @@ a minute, and the API can't set the board columns.
 For each open issue: apply the agreed labels and milestone, then
 `roadmap.sh set N Status Todo` (in-flight ones get "In Progress"). Leave Priority
 for the owner, unless they gave you one in the interview. Record blocked-by links the owner
-agreed to with `roadmap.sh block N M`. (`roadmap.sh` is the script path the roadmap skill gives; run it from the repo.)
+agreed to with `roadmap.sh block N M`. (`roadmap.sh` is the script path `kit:roadmap` gives; run it from the repo.)
 
 ## 6. Write the Roadmap section into CLAUDE.md
 
@@ -103,7 +103,7 @@ scheme and pointers, not the current plan: the plan lives in GitHub.
 ```markdown
 ## Roadmap
 
-The roadmap is GitHub issues, managed with the `roadmap` skill. Each kind of decision lives in
+The roadmap is GitHub issues, managed with the `kit:roadmap` skill. Each kind of decision lives in
 exactly one place:
 - **Labels** say what kind of work: `bug`/`enhancement` plus areas <`a`, `b`, `c`>. Never priority.
 - **Milestones** are goals worked through in order: <Goal 1> → <Goal 2> → <Goal 3>. No milestone means backlog.
@@ -122,5 +122,5 @@ Change Priority or milestones only with <Owner>'s approval.
 ## 7. Report
 
 Tell the owner what was created (labels, milestones, the Project URL), which issues still need
-a Priority, and the UI steps from step 4. If the repo has `.claude/agents/`, offer to add a
-product-manager agent from `references/product-manager-agent.md`.
+a Priority, and the UI steps from step 4. Offer to give `kit:product-manager` a repo extension
+from `references/product-manager-agent.md`.
