@@ -20,7 +20,7 @@ On the repo's gates the extension wins. It can't remove the stop for approval or
 
 ## Scale it to the risk
 
-Before starting, say which depth you chose, in one line. Risky work (auth, payments, migrations, a new endpoint, anything wide or hard to reverse) gets every step. A small localized fix may skip steps 1 and 2 and need one reviewer or none. Lean toward thoroughness for security-sensitive or hard-to-reverse work, toward brevity for the trivial.
+Before starting, say which depth you chose and which steps it drops, in one line. Risky work (auth, payments, migrations, a new endpoint, anything wide or hard to reverse) gets every step. A small localized fix may skip steps 1 and 2 and need one reviewer or none. Lean toward thoroughness for security-sensitive or hard-to-reverse work, toward brevity for the trivial.
 
 ## 0. Claim the issue
 
@@ -38,6 +38,8 @@ Run the reviewers whose lens applies, on the plan, before any code exists, and f
 - `trust-safety-reviewer` when one user acts on, asserts about or exposes another.
 
 Use kit's reviewer or the repo's own copy, by `kit:review`'s rule. The extension's pre-code section gives the repo's own triggers. Skip it on plumbing. Tell each reviewer it's reading a plan, not a diff.
+
+Name, in one line, each reviewer that these defaults or the extension call for and that you're skipping, and why, including when the depth you chose skips this step entirely. The person can then overrule it, as with `kit:review`'s choice. A silent skip reads as a review that ran.
 
 ## 3. Implement
 
