@@ -20,6 +20,11 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 - Nothing about one repo goes in a core. It goes in that repo's extension.
 - Every agent core keeps the fallback line: "If no extension appears in your context but `.claude/kit/agents/<name>.md` exists, read it first."
 - Every skill includes its extension with `|| true` on the `cat`, or a repo without one breaks the skill.
+- Naming other agents and skills:
+  - A skill is always `` `kit:<name>` ``, backticked. Where the reader types it (the README's skills table, the CHANGELOG entry that adds a skill), `` `/kit:<name>` ``.
+  - An agent the core starts or loads is `` `kit:<name>` ``, backticked: "plan it with `kit:product-manager`". The hook loads a repo's extension only for an agent started by that name.
+  - A reviewer, wherever it's listed, stays bare without backticks: `kit:review`'s step 3 picks kit's copy or the repo's own until it migrates. So does an agent named as a role or lane: "Not for reviewing code (code-reviewer)", "route it to security-reviewer".
+  - Never backtick a bare name: backticks mark an exact name to invoke. Literal strings (hook section headers, frontmatter `skills:`, file paths) stay as they are.
 - Frontmatter: `name`, `description` (when to use it and when not to), `tools` (always including `Skill`). Reviewers leave out `Agent` and editing tools. No `hooks`, `mcpServers` or `permissionMode`; plugin agents ignore them.
 
 ## Roadmap

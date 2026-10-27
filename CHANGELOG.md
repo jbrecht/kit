@@ -2,6 +2,13 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.10.3
+
+- Cores name other agents and skills one way (#37). A skill, or an agent a core starts or loads, is `kit:<name>`, backticked. An agent named as a role or lane ("Not for reviewing code (code-reviewer)") stays bare, so a repo's own copy is used until it migrates. Bare names lost their backticks in `kit:designer`, `kit:trust-safety-reviewer` and `kit:do-issue`'s pre-code reviewers, and `kit:review` and the README now name `kit:do-issue` with its prefix. The rule is in kit's CLAUDE.md › Writing cores.
+- `kit:roadmap`'s setup: the CLAUDE.md Roadmap template names `kit:roadmap`, and the closing report offers a repo extension for `kit:product-manager` instead of a repo-local product-manager agent.
+
+Extension headings: none.
+
 ## v0.10.2
 
 - `kit:review` recommends reviewers and starts none until the person agrees (#36). Step 2 gives the tier, the reviewers and why, then asks, even when it recommends none; step 4 asks before re-running a reviewer after a fix. Standing approval for a batch of work still counts as an answer. `kit:do-issue` asks the same way before a re-run, including after a NO-GO from the ship gate.
