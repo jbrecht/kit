@@ -40,7 +40,7 @@ If the upgrade didn't land, check your install entries. `~/.claude/plugins/insta
 ```bash
 jq '.plugins["kit@jbrecht"][] | {projectPath, gitCommitSha}' ~/.claude/plugins/installed_plugins.json
 ```
-- **An entry whose `projectPath` no longer exists** (a deleted worktree, say) can take a `plugin update` meant for your repo. Remove it first: back up the file, delete only that entry, then rerun the update from the repo. In umami, this alone fixed a stuck upgrade.
+- **An entry whose `projectPath` no longer exists** can take a `plugin update` meant for your repo when it's inside the repo's checkout, like a deleted worktree under `.claude/worktrees/`. Remove it first: back up the file, delete only that entry, then rerun the update from the repo. In umami, this alone fixed a stuck upgrade.
   ```bash
   f=~/.claude/plugins/installed_plugins.json; cp "$f" "$f.bak"
   jq --arg p /path/that/is/gone '.plugins["kit@jbrecht"] |= map(select(.projectPath != $p))' "$f.bak" > "$f"
@@ -49,7 +49,7 @@ jq '.plugins["kit@jbrecht"][] | {projectPath, gitCommitSha}' ~/.claude/plugins/i
 - **An entry's `gitCommitSha` may not be what that repo's sessions run.** Sessions in one repo have run a newer kit than their entry showed. Trust the skill's base directory over the entry.
 
 Then, if the repo's entry is still behind after 10 minutes:
-1. **Run `claude plugin update kit@jbrecht --scope project` from the repo,** then start a new session. It doesn't always update the repo's own entry: it has updated a stale entry listed first in the file instead, which is why the stale entries go first.
+1. **Run `claude plugin update kit@jbrecht --scope project` from the repo,** then start a new session. It picks the entry by path, not by order in the file, but it has updated a stale worktree entry inside the repo instead of the repo's own, which is why the stale entries go first.
 2. **If it says "already at latest" but the repo's sessions still run the old tag,** uninstall and reinstall from the repo: `claude plugin uninstall kit@jbrecht --scope project`, then `claude plugin install kit@jbrecht --scope project`, then start a new session. Afterwards `git diff .claude/settings.json` should show nothing; if it does, restore the file.
 
 ## Trying unreleased changes
