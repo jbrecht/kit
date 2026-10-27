@@ -2,6 +2,13 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.10.2
+
+- `kit:review` recommends reviewers and starts none until the person agrees (#36). Step 2 gives the tier, the reviewers and why, then asks, even when it recommends none; step 4 asks before re-running a reviewer after a fix. Standing approval for a batch of work still counts as an answer. `kit:do-issue` asks the same way before a re-run, including after a NO-GO from the ship gate.
+- `kit:release-engineer` treats the reviewers the person chose as the requirement. A smaller set than recommended, or a declined re-run, is reported as the person's decision, not a gap.
+
+Extension headings: none.
+
 ## v0.10.1
 
 - `kit:do-issue` names, in one line, each pre-code reviewer that its defaults or the repo's extension call for and that it's skipping, and why, so the person can overrule it (#40). Its depth line also names the steps that depth drops. umami's first live run skipped the designer at full depth without a word.
