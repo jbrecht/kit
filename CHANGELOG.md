@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.10.1
+
+- `kit:do-issue` names, in one line, each pre-code reviewer that its defaults or the repo's extension call for and that it's skipping, and why, so the person can overrule it (#40). Its depth line also names the steps that depth drops. umami's first live run skipped the designer at full depth without a word.
+
+Extension headings: none.
+
 ## v0.10.0
 
 - `/kit:do-issue` skill: the issue-to-PR pipeline (#4). It claims the issue (Status In Progress), plans with `kit:product-manager`, reviews the plan before code when it's risky, implements in the main thread, reviews the diff with `kit:review`, runs `kit:release-engineer`, stops for approval, then opens the PR. The person chooses which reviewers run from `kit:review`'s recommendation, and which findings become issues. A PR that must open early is marked so nobody merges it. Built from umami's do-issue skill and `WORKFLOW.md`, tapestry's gates and pilot-forge's do-issue memory; the ledger is in claude-kit's `docs/migration/do-issue.md`.
