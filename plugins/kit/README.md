@@ -22,6 +22,7 @@ Shared agents and skills. Each one is a **core** here, plus an optional **extens
 | `/kit:probe` | Checking that a kit skill can include the repo's skill extension | Whether `.claude/kit/skills/probe.md` reached the skill |
 | `/kit:roadmap` | Planning a repo's work in GitHub: setting up a roadmap, grooming, deciding what's next, filing or starting an issue, recording a decision | The plan from GitHub (`roadmap.sh plan`), paced Project writes, and the owner-decides rules |
 | `/kit:review` | Before committing a change, when someone says "review this", or at do-issue's review step | A one-line choice of reviewers (often one or none), the reviewers run in parallel, a stop rule for re-runs, and each finding sorted into fix, file or drop |
+| `/kit:do-issue` | Someone hands you a GitHub issue to implement ("do issue N"); not for a review on its own (`/kit:review`) or grooming (`kit:product-manager`) | The issue claimed, a plan, the reviewers you agreed to, a GO from the ship gate, then a stop for approval; the PR opens only after it |
 
 ## Extensions
 

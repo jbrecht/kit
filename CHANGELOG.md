@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
 
+## v0.10.0
+
+- `/kit:do-issue` skill: the issue-to-PR pipeline (#4). It claims the issue (Status In Progress), plans with `kit:product-manager`, reviews the plan before code when it's risky, implements in the main thread, reviews the diff with `kit:review`, runs `kit:release-engineer`, stops for approval, then opens the PR. The person chooses which reviewers run from `kit:review`'s recommendation, and which findings become issues. A PR that must open early is marked so nobody merges it. Built from umami's do-issue skill and `WORKFLOW.md`, tapestry's gates and pilot-forge's do-issue memory; the ledger is in claude-kit's `docs/migration/do-issue.md`.
+
+Extension headings: new optional `.claude/kit/skills/do-issue.md`, with `## Planning`, `## Pre-code review`, `## Implementing`, `## Ship gate`, `## Pull request` and `## Filing`. Without one, the skill runs its defaults: kit:roadmap's Status, its default pre-code triggers and `kit:release-engineer` as the gate. A repo with its own `do-issue` skill has both until it deletes its copy, so delete it in the PR that adds the extension.
+
 ## v0.9.0
 
 - `kit:release-engineer` agent: the ship gate before a PR opens (#12). It checks the diff against the issue's acceptance criteria (met, unmet, scope creep), runs the fast checks and the targeted slow tests, reconciling the run to the expected count, and lists what merge and deploy require: migrations, env vars, one-way steps, rollback. It loads `kit:review` to check that the reviewers the diff requires ran on the final commit; a missing review, or no account of one, is a NO-GO unless review was waived. It returns GO or NO-GO and never edits. Built from umami's copy; the ledger is in claude-kit's `docs/migration/release-engineer.md`.
