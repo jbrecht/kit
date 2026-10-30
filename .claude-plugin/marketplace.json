@@ -9,7 +9,12 @@
     {
       "name": "kit",
       "description": "Shared agents and skills for jbrecht's repos, each repo adding its own knowledge as an extension",
-      "source": "./plugins/kit"
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/jbrecht/kit.git",
+        "path": "plugins/kit",
+        "ref": "v0.10.3"
+      }
     }
   ]
 }

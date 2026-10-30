@@ -1,6 +1,17 @@
 # Changelog
 
-Each release says what changed and which extension headings a repo may need to add, rename or move. A repo bumping its pinned `ref` reads every entry between its old tag and the new one.
+Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
+
+## v1.0.0
+
+kit's release is pinned in its own catalog, not in each repo (#49, #50). The agents, skills and hook are unchanged from v0.10.3.
+- `.claude-plugin/marketplace.json` points the kit entry at a release tag, as a `git-subdir` source with an `https://` URL. That `ref` is the version every repo runs, and each release ends with a PR that moves it.
+- Repos declare `jbrecht` with no `ref`. Claude Code keeps one marketplace per name per person, so per-repo pins competed: a repo's version depended on which repo had last started a session, and could go backwards.
+- `gh auth setup-git` is required. Without it, installing or updating kit fails with `could not read Username`.
+
+First, each person runs `gh auth setup-git` once. Then every consuming repo drops `ref` from `extraKnownMarketplaces.jbrecht.source` in `.claude/settings.json`, and from `.claude/settings.local.json` if a just-for-you setup declares `jbrecht` there. Merge those PRs in one sitting, then merge `main` into your open worktrees: until every checkout has dropped its `ref`, a session started in one that still pins it pulls your kit back to that tag's catalog.
+
+Extension headings: none.
 
 ## v0.10.3
 
