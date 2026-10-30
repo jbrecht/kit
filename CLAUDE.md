@@ -7,12 +7,13 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 ## Releases
 
 - Changes go through PRs; John merges.
-- A release is a tag (`vX.Y.Z`) on `main`, made after the PR merges. Never move or delete a tag: consuming repos pin to it, and there's no other pin.
-- kit pins its own latest release in `.claude/settings.json`, like any consuming repo. To try unreleased changes, start a session with `claude --plugin-dir plugins/kit`.
-- `plugin.json` has no `version`. The pinned tag fixes the content, and Claude Code keys its cache by the commit SHA. A `version` that isn't bumped silently stops updates.
+- A release is three steps: merge to `main`, tag the merge commit (`vX.Y.Z`), then a PR that moves the catalog's `ref` to the new tag. Merging that PR ships the release. Never move or delete a tag: the catalog pins one, and there's no other pin.
+- The catalog (`.claude-plugin/marketplace.json`) tracks `main`, so an edit to it ships the moment it merges. Only release PRs edit it. Its kit entry is a `git-subdir` source with the full `https://github.com/jbrecht/kit.git` URL; the `owner/repo` short form clones over SSH and fails on a machine without a GitHub SSH key (#50).
+- No repo pins a `ref`, kit included: its `.claude/settings.json` declares `jbrecht` like every consuming repo. To try unreleased changes, start a session with `claude --plugin-dir plugins/kit`.
+- `plugin.json` has no `version`. The catalog's tag fixes the content, and Claude Code keys its cache by the commit SHA. A `version` that isn't bumped silently stops updates.
 - Every release adds a `CHANGELOG.md` entry: what changed, and which extension headings a repo may need to change.
-- Semver: a major bump when an existing extension heading or an output contract changes, so a repo's extensions or the agents that parse the output must change too; a minor bump for a new agent, skill or heading; a patch for anything else.
-- Each person runs one kit in all their checkouts, whatever each one pins (#1). So a minor or patch release must still work with every repo's existing extensions. A major release's changelog entry tells everyone to run `claude plugin update kit@jbrecht --scope project` and merge `main` into their open worktrees.
+- Semver: a major bump when an existing extension heading or an output contract changes, so a repo's extensions or the agents that parse the output must change too, or when every consuming repo's settings must change; a minor bump for a new agent, skill or heading; a patch for anything else.
+- Everyone runs the one version the catalog names (#49). A worktree that hasn't merged `main` runs the new core with its old extensions, so a minor or patch release must still work with every repo's existing extensions. A major release's changelog entry names the extension changes each repo makes, in PRs merged straight after the catalog PR, and tells everyone to merge `main` into their open worktrees.
 
 ## Writing cores
 
@@ -33,7 +34,7 @@ The roadmap is GitHub issues, managed with the `kit:roadmap` skill. Each kind of
 - **Labels** say what kind of work: `bug`/`enhancement` plus areas `agents`, `skills`, `hooks`, `docs`. Never priority.
 - **Milestones** are goals worked through in order: kit proven → First-wave agents → Second wave. No milestone means backlog.
 - **Owner:** John, who sets Priority and milestones and approves new issues.
-- **Standing priorities:** never break a repo that already pins kit; umami and tapestry come first.
+- **Standing priorities:** never break a repo that already uses kit; umami and tapestry come first.
 - **The "kit Roadmap" Project** (https://github.com/users/jbrecht/projects/4) holds **Priority** (Now/Next/Later) and **Status** (Todo/In Progress/Done). Card order within a column is the sequence.
 - **Blocked-by links** record real dependencies, including ones to claude-kit and the consuming repos. Big issues split into sub-issues.
 - **Why** a decision was made goes in the issue, as a "Decision (John, date)" line or a comment.

@@ -4,39 +4,54 @@ A private Claude Code plugin marketplace (`jbrecht`) holding one plugin, `kit`: 
 
 ## Using kit in a repo
 
-Commit this to the repo's `.claude/settings.json`, with `ref` set to a release tag:
+A repo can require kit for everyone who works in it, or one person can turn it on just for themselves. Either way, everyone runs the same kit release: see [Which kit you run](#which-kit-you-run).
+
+### For everyone in the repo
+
+Commit this to the repo's `.claude/settings.json`:
 ```json
 {
   "extraKnownMarketplaces": {
-    "jbrecht": { "source": { "source": "github", "repo": "jbrecht/kit", "ref": "v0.1.3" }, "autoUpdate": true }
+    "jbrecht": { "source": { "source": "github", "repo": "jbrecht/kit" }, "autoUpdate": true }
   },
   "enabledPlugins": { "kit@jbrecht": true },
   "permissions": { "allow": ["Bash(cat *)"] }
 }
 ```
-The file must be tracked in git. If the repo ignores `.claude/settings.json`, un-ignore it and move personal permissions and hooks to `.claude/settings.local.json`, which stays ignored. `Bash(cat *)` lets kit skills include the repo's extensions. Without it, a session that doesn't allow the command refuses the whole skill.
+Committing it is what turns kit on for everyone, so the file must be tracked in git. If the repo ignores `.claude/settings.json`, un-ignore it and move personal permissions and hooks to `.claude/settings.local.json`, which stays ignored. `Bash(cat *)` lets kit skills include the repo's extensions. Without it, a session that doesn't allow the command refuses the whole skill.
 
-Everyone working in the repo then runs that release.
+Each person working in the repo then sets up once:
+1. **Git credentials Claude Code can use.** You need read access to `jbrecht/kit`. Run `gh auth login`, then `gh auth setup-git`. The second is required: without it, installing kit fails with `could not read Username`.
+2. **Trust the repo.** Until you do, Claude Code ignores the repo's `.claude/settings.json`, so it neither knows about kit nor allows `Bash(cat *)`. Run `claude` in the repo from a terminal once and accept the dialog. Working in the repo from VS Code hasn't brought the dialog up, and `claude -p` in an untrusted repo warns "this workspace has not been trusted".
+3. **Install kit:** `claude plugin install kit@jbrecht --scope project` from the repo, or `/plugin` → kit → project scope. Trusting the repo doesn't install it, even on a machine that has never had kit. Until you do, `/plugin` shows kit with the error `Plugin "kit" not cached`.
 
-kit's version is per person, not per branch. You have one installed kit, and every checkout that enables it runs that one, whatever its own `ref` says. So:
-- **Upgrade on `main`.** A PR changes `ref` to the new tag and updates the repo's extensions if the changelog says so. Each person then picks it up as [Upgrading kit](#upgrading-kit) describes.
-- **After a major release,** everyone updates straight away and merges `main` into their open worktrees, because a worktree still on the old extensions would otherwise run them with the new core.
-- **Don't pin a different `ref` on a branch.** To try an unreleased kit, use `--plugin-dir` (below).
+### Just for you
 
-Each person needs read access to `jbrecht/kit` and git credentials Claude Code can use (`gh auth login`, then `gh auth setup-git`). Then install kit once: `claude plugin install kit@jbrecht --scope project`, or `/plugin` → kit → project scope. Starting a session doesn't install kit, even on a machine that has never had it. Until the install, `/plugin` shows kit with the error `Plugin "kit" not cached`.
+If the repo doesn't use kit, put the same JSON in `.claude/settings.local.json` instead, and check that git ignores that file. Then do steps 1 and 2 above, and install with `claude plugin install kit@jbrecht --scope local`. Nobody else working in the repo is affected.
+
+## Which kit you run
+
+Everyone runs the release that kit's catalog, [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json), names in its `ref`. Repos don't pin a version.
+
+Don't add a `ref` to the `jbrecht` entry in any checkout's settings, not even on a branch. Claude Code keeps one `jbrecht` marketplace per person, so a `ref` in one checkout pulls that shared marketplace back to that tag's catalog, for every repo. To try an unreleased kit, use `--plugin-dir` (below).
+
+To see which kit a session runs, load any kit skill: it prints its base directory, `~/.claude/plugins/cache/jbrecht/kit/<sha>-<suffix>/…`. `git ls-remote --tags https://github.com/jbrecht/kit | grep <sha>` names the tag; the matching line ends in `^{}`.
 
 ## Upgrading kit
 
-The repo's workspace must be trusted, or Claude Code ignores its `.claude/settings.json`, `ref` included. `claude -p` in an untrusted repo warns "this workspace has not been trusted". To trust it, run `claude` in the repo from a terminal once and accept the dialog; working in the repo from VS Code hasn't brought the dialog up.
+You don't edit anything to upgrade. Once kit's catalog names a new release, `autoUpdate` installs it when a session launches, or in that session's background check, up to about 10 minutes after its first message. A session that's already open keeps the kit it started with, so the next session runs the new release; to switch sooner, restart or run `/reload-plugins`.
 
-Once a bump to `ref` is on your checkout's `main`, the new tag lands in three steps:
-1. **A session starts in the repo.** This syncs the new `ref` into `~/.claude/plugins/known_marketplaces.json`; a headless `claude -p "hi"` is enough. That session still runs the old kit. Until a session has started, `claude plugin update` says "already at latest" and `claude plugin marketplace update` doesn't sync the new `ref`.
-2. **`autoUpdate` installs the new tag into the repo's entry,** at a session's launch or in its background check, up to about 10 minutes after its first message.
-3. **The next session runs it.** A session that's already open keeps the kit it started with, so restart it or run `/reload-plugins`.
+After a major release, make the extension changes its changelog entry names, in a PR merged straight away, and merge `main` into your open worktrees. A worktree still on the old extensions would otherwise run them with the new core.
 
-To see which kit a session runs, load any kit skill: it prints its base directory, `~/.claude/plugins/cache/jbrecht/kit/<sha>/…`. `git ls-remote --tags https://github.com/jbrecht/kit | grep <sha>` names the tag; the matching line ends in `^{}`.
+### If an upgrade doesn't land
 
-If the upgrade didn't land, check your install entries. `~/.claude/plugins/installed_plugins.json` has one project-scope kit entry per repo:
+First check that the repo is trusted ([step 2](#for-everyone-in-the-repo)). Then check that nothing still pins a `ref`:
+```bash
+jq '.jbrecht.source' ~/.claude/plugins/known_marketplaces.json
+```
+If it shows a `ref`, some checkout's `.claude/settings.json` or `.claude/settings.local.json` still has one, and the last session started there pulled your kit back to that tag. Remove that `ref`, then start a session in any repo that uses kit.
+
+Then check your install entries. `~/.claude/plugins/installed_plugins.json` has one kit entry per repo:
 ```bash
 jq '.plugins["kit@jbrecht"][] | {projectPath, gitCommitSha}' ~/.claude/plugins/installed_plugins.json
 ```
@@ -45,13 +60,15 @@ jq '.plugins["kit@jbrecht"][] | {projectPath, gitCommitSha}' ~/.claude/plugins/i
   f=~/.claude/plugins/installed_plugins.json; cp "$f" "$f.bak"
   jq --arg p /path/that/is/gone '.plugins["kit@jbrecht"] |= map(select(.projectPath != $p))' "$f.bak" > "$f"
   ```
-- **No entry for the repo** means no kit there, whatever its settings say. Run `claude plugin install kit@jbrecht --scope project` from the repo.
+- **No entry for the repo** means no kit there, whatever its settings say. Install it from the repo ([step 3](#for-everyone-in-the-repo)).
 - **An entry's `gitCommitSha` may not be what that repo's sessions run.** Sessions in one repo have run a newer kit than their entry showed. Trust the skill's base directory over the entry.
 
 Then, if the repo's entry is still behind after 10 minutes:
 1. **Run `claude plugin update kit@jbrecht --scope project` from the repo,** then start a new session. It picks the entry by path, not by order in the file, but it has updated a stale worktree entry inside the repo instead of the repo's own, which is why the stale entries go first.
-2. **If it says "already at latest" but the repo's sessions still run the old tag,** uninstall and reinstall from the repo: `claude plugin uninstall kit@jbrecht --scope project`, then `claude plugin install kit@jbrecht --scope project`, then start a new session. Afterwards `git diff .claude/settings.json` should show nothing; if it does, restore the file.
+2. **If it says "already at latest" but the repo's sessions still run the old release,** uninstall and reinstall from the repo: `claude plugin uninstall kit@jbrecht --scope project`, then `claude plugin install kit@jbrecht --scope project`, then start a new session. Afterwards `git diff .claude/settings.json` should show nothing; if it does, restore the file.
+
+For a [just-for-you](#just-for-you) setup, use `--scope local` in these commands.
 
 ## Trying unreleased changes
 
-Start a session in the consuming repo with `claude --plugin-dir ~/dev/kit/plugins/kit`. For that session only, it replaces the pinned kit with this working copy.
+Start a session in the consuming repo with `claude --plugin-dir ~/dev/kit/plugins/kit`. For that session only, it replaces the installed kit with this working copy.

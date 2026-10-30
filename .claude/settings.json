@@ -11,8 +11,7 @@
     "jbrecht": {
       "source": {
         "source": "github",
-        "repo": "jbrecht/kit",
-        "ref": "v0.10.3"
+        "repo": "jbrecht/kit"
       },
       "autoUpdate": true
     }
