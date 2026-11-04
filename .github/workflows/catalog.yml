@@ -1,0 +1,23 @@
+name: Catalog
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the kit entry's url and ref
+        run: .github/scripts/check-catalog.sh
+
+      - name: Validate the marketplace and plugin
+        run: |
+          npx -y @anthropic-ai/claude-code@2.1.318 plugin validate .
+          npx -y @anthropic-ai/claude-code@2.1.318 plugin validate plugins/kit
