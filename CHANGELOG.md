@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## v1.0.1
+
+- `kit:roadmap`'s setup hides finished work (#57). The views table gives Plan the filter `-status:Done` and Bugs `label:bug -status:Done`. The check after copying the template also lists the Project's workflows, and expects "Auto-archive items" on. Copies keep it on; a Project built from scratch gets it as an owner step in the web UI, with GitHub's default filter `is:issue is:closed updated:<@today-2w`.
+
+Extension headings: none.
+
 ## v1.0.0
 
 kit's release is pinned in its own catalog, not in each repo (#49, #50). The agents, skills and hook are unchanged from v0.10.3.
