@@ -61,18 +61,20 @@ Check that the copy carried over:
 gh api graphql -f query='query{user(login:"<owner>"){projectV2(number:<n>){
   fields(first:30){nodes{... on ProjectV2SingleSelectField{name options{name}}}}
   views(first:10){nodes{name layout filter verticalGroupByFields(first:1){nodes{... on ProjectV2FieldCommon{name}}}
-    groupByFields(first:1){nodes{... on ProjectV2FieldCommon{name}}}}}}}}'
+    groupByFields(first:1){nodes{... on ProjectV2FieldCommon{name}}}}}
+  workflows(first:20){nodes{name enabled}}}}}'
 ```
 (Use `organization(login:…)` instead of `user` for an org.) Expect:
 
 | View | Layout | Shows |
 |---|---|---|
-| Plan | Board, columns by Priority | What's next. The owner orders cards within a column. |
+| Plan | Board, columns by Priority, filter `-status:Done` | What's next. The owner orders cards within a column. |
 | Working | Board, columns by Status | What's in flight. |
 | Goals | Table, grouped by Milestone | Progress per goal. |
-| Bugs | Table, filter `label:bug` | Open bugs. |
+| Bugs | Table, filter `label:bug -status:Done` | Open bugs. |
 
-Fields: Priority (Now / Next / Later), Status (Todo / In Progress / Done).
+Fields: Priority (Now / Next / Later), Status (Todo / In Progress / Done). Workflows:
+"Auto-archive items" enabled.
 
 **If the template is gone or can't be copied** (a different GitHub account without access),
 build the Project from scratch:
@@ -86,7 +88,10 @@ a minute, and the API can't set the board columns.
 **Things the owner has to do in the web UI** (the API can't), so list them in your report:
 - **Workflows → "Auto-add to project":** turn it on with filter `is:issue,pr is:open` for this
   repo, so new issues land on the board without a script. Copies don't carry this workflow.
-- Optionally "Auto-archive items" for Done items older than a few weeks, to keep boards short.
+- **Workflows → "Auto-archive items"**, for a Project built from scratch: turn it on with
+  GitHub's default filter `is:issue is:closed updated:<@today-2w`, so finished issues leave
+  the boards and Working's Done column keeps two weeks of history. Copies keep it on, as the
+  check above shows.
 
 ## 5. Put existing issues on the board
 
