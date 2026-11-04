@@ -61,7 +61,7 @@ When review and the gate pass, summarize and stop: what changed, what the review
 
 ## 7. Open the PR
 
-After approval, commit on a branch, open the PR with `Fixes #N` in its body, and report back. The PR body carries the decision history: what was tried, what review caught, and why. That history doesn't go in code comments. Address the PR's findings before merge.
+After approval, commit on a branch, open the PR with `Fixes #N` in its body, and report back. When an acceptance criterion can only be checked once the code is merged (a run in a fresh session, a production check), the gate lists it, and the PR says `Part of #N` instead: merging with `Fixes #N` would close the issue and move it to Done with that check still open. A closing keyword in a commit message closes it too, so keep `Fixes`, `Closes`, `Resolves` and their other forms for #N out of the commits as well. Name the remaining criteria in the PR body. Once they pass, record the results on the issue and ask the person to close it. The PR body carries the decision history: what was tried, what review caught, and why. That history doesn't go in code comments. Address the PR's findings before merge.
 
 ## The PR is the last step
 
