@@ -90,7 +90,9 @@ As a <user who…>, I want <…>, so that <…>.
 ```
 
 **Start work on an issue:** `roadmap.sh set N Status "In Progress"`, then work on a branch.
-Put `Fixes #N` in the PR description so merging closes the issue and the Project moves it to Done.
+Put `Fixes #N` in the PR description so merging closes the issue and the Project moves it to Done,
+or `Part of #N` while an acceptance criterion can only be checked after merge (`kit:do-issue`
+step 7 has the rule).
 
 **Record a dependency or split:**
 ```bash

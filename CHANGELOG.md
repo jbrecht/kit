@@ -2,6 +2,13 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## v1.0.2
+
+- A PR says `Part of #N` instead of `Fixes #N` while an acceptance criterion can only be checked after merge, such as a run in a fresh session or a production check (#48). Merging with `Fixes #N` closed the issue and moved it to Done with that check still open. `kit:do-issue` step 7 has the rule: keep closing keywords for #N out of the PR body and the commits, name the remaining criteria in the PR body, then record their results on the issue and ask the person to close it. `kit:roadmap` and its CLAUDE.md template point to it.
+- `kit:release-engineer` adds an **after merge** list to its acceptance check: criteria the diff implements but only the merged code can prove. It says which keyword the PR takes, and returns NO-GO when that list isn't empty and the branch's commits, an open PR or a draft body has a closing keyword for the issue.
+
+Extension headings: none. A repo whose CLAUDE.md Roadmap section came from the old template says only "put `Fixes #N` in the PR": add the template's new `Part of #N` clause, or a session there may follow CLAUDE.md over the skill.
+
 ## v1.0.1
 
 - `kit:roadmap`'s setup hides finished work (#57). The views table gives Plan the filter `-status:Done` and Bugs `label:bug -status:Done`. The check after copying the template also lists the Project's workflows, and expects "Auto-archive items" on. Copies keep it on; a Project built from scratch gets it as an owner step in the web UI, with GitHub's default filter `is:issue is:closed updated:<@today-2w`.
