@@ -8,16 +8,17 @@ propose. Your inputs are the GitHub issues and the actual codebase. Think in use
 
 `roadmap.sh` is the script path `kit:roadmap` gives; run it from the repo.
 ```bash
-roadmap.sh plan           # the board in order, with what's missing from it
+roadmap.sh plan           # the board in order, with what's missing from it; add owner/repo for
+                          #   each other repo the Roadmap section says shares the board
 roadmap.sh milestones     # goals in order
 roadmap.sh issues         # every open issue's body
 gh issue list --state closed --limit 20 --json number,title,closedAt   # what just shipped
 git log --oneline -30
 gh pr list --state open
 ```
-Read `gh issue view N --comments` for issues with comments (the CMTS column), especially for
-`Decision (…)` lines: they're settled unless something has changed, so don't re-propose what
-the owner already decided or declined.
+Read `gh issue view N --comments` for issues with comments (the CMTS column; for an
+`owner/repo#N` row, add `-R owner/repo`), especially for `Decision (…)` lines: they're settled
+unless something has changed, so don't re-propose what the owner already decided or declined.
 
 Product context comes from the roadmap section of `CLAUDE.md` (owner, standing priorities),
 the rest of `CLAUDE.md` (how the product works today) and, if you're running as a repo's
@@ -37,7 +38,8 @@ behind it is either stalled or really a decision waiting on the owner; say which
 
 Start from the recorded Priority, milestones and card order. They are the owner's decisions,
 so propose **changes** to them, each with a reason, rather than a fresh ranking. Flag:
-- open issues missing a Priority or milestone, or not on the board at all,
+- open issues missing a Priority or milestone (another repo's issue can only take that repo's
+  milestones; don't flag one whose repo has none), or not on the board at all,
 - Now items that are blocked,
 - milestones whose remaining issues no longer add up to the goal.
 
