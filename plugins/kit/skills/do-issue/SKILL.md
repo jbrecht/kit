@@ -34,7 +34,7 @@ The moment you're handed it, before planning, mark it taken so nobody else start
 
 Run the reviewers whose lens applies, on the plan, before any code exists, and fold their concerns into it. Design and security problems are cheap to fix up front and expensive after, and consent and visibility rules are the hardest to retrofit once the schema and flows exist. By default:
 - designer when the change alters what users see;
-- security-reviewer when it touches auth, access control, payments, untrusted input or secrets;
+- security-reviewer when it touches auth, access control, payments, untrusted input, secrets, or what a destructive operation may target;
 - trust-safety-reviewer when one user acts on, asserts about or exposes another.
 
 Use kit's reviewer or the repo's own copy, by `kit:review`'s rule. The extension's pre-code section gives the repo's own triggers. Skip it on plumbing. Tell each reviewer it's reading a plan, not a diff.
@@ -47,7 +47,7 @@ Write the code per the plan, in the main thread, not in a subagent: the main thr
 
 ## 4. Review
 
-Load `kit:review` on the diff. Give the person its recommendation, which reviewers and why, in one line, and wait: the person decides which run. Then follow `kit:review` for the rest: scope each reviewer to the diff, ask before re-running the one whose finding you acted on, cap the rounds, and sort each finding into fix, file or drop.
+Load `kit:review` on the diff. Give the person its recommendation, which reviewers and why, in one line, and wait: the person decides which run. Then follow `kit:review` for the rest: scope each reviewer to the diff, ask before re-running the one whose finding you acted on, cap the rounds, sort each finding into fix, file or drop, and put each decision a reviewer raises to the person and wait for their answer.
 
 **Filing.** Don't file on your own. Give the person the findings sorted into "file", ranked, and let them choose which become issues. If the extension sets a cap per PR, the surplus past it goes to the person as the same ranked list. A finding in `kit:review`'s first row (data loss, the product telling a user something false, a security gap) is always on the list, never dropped to fit a cap: "nobody will schedule it" is a reason to raise its priority, not to drop it.
 
@@ -57,7 +57,7 @@ Run `kit:release-engineer` on the final diff, unless the extension's ship gate s
 
 ## 6. Stop for approval
 
-When review and the gate pass, summarize and stop: what changed, what the reviewers and the gate found and what you did about it, and what you couldn't verify. Don't commit, push or open a PR until the person approves. The person may relax this ("open PRs as you go once reviewers sign off"); it then holds only for the batch they named.
+When review and the gate pass, summarize and stop: what changed, what the reviewers and the gate found and what you did about it, each decision a reviewer put to the person and their answer, and what you couldn't verify. Don't commit, push or open a PR until the person approves. The person may relax this ("open PRs as you go once reviewers sign off"); it then holds only for the batch they named.
 
 ## 7. Open the PR
 
