@@ -61,3 +61,5 @@ Five true findings shouldn't become five issues. Sort each one, including those 
 | a nit, comment wording, a hypothetical, anything else | **Drop it**, or fold one sentence into an existing issue |
 
 Filing and fixing can both apply: a data-loss bug in a file the change touches gets both. A reviewer calling a finding non-blocking means it's cheap to fix now, not that it should be filed. Before filing anything below the first row, ask whether anyone will ever schedule it; if not, drop it. That question never applies to the first row.
+
+A decision a reviewer puts to the person you're working for (security-reviewer's **Decisions for you**) isn't sorted: give it to them as the reviewer stated it and wait for their answer, which a standing approval never gives. Code changed on that answer counts as acting on a finding for step 4.

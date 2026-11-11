@@ -2,6 +2,13 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## v1.1.0
+
+- `kit:security-reviewer` raises risks that need no attacker (#55). When it can't construct an exploit path but a change widens what a destructive operation can reach, such as which database a reset may target, or contradicts a recorded rule (a spec, `CLAUDE.md`, the conventions it imports) about which data, environments or access an operation may touch, it puts the change in a new **Decisions for you** section, after the findings and without a severity. Anything with an exploit path stays a ranked finding. Before, the rule that every finding is an exploit path filtered these out: in pilot-forge's comparison, no run of the core raised that pilot-forge PR #31 made a hosted Supabase project resettable, against its spec and the never-reset-a-remote-database rule, while every run of the old copy did. Its description and the roster now name destructive operations as a reason to run it.
+- `kit:review` gives a reviewer's decisions to the person instead of sorting them into fix, file or drop, and waits for the answer: a standing approval never gives one. Code changed on the answer gets the re-run offer a finding's fix gets. `kit:do-issue`'s review step waits for those answers, its summary before approval lists each decision and its answer, and its pre-code review adds security-reviewer when a change touches what a destructive operation may target.
+
+Extension headings: none.
+
 ## v1.0.3
 
 - `kit:roadmap`'s `roadmap.sh plan` covers a Project shared by several repos (#24). It lists every open item on the board, showing another repo's issues, blockers and PRs as `owner/repo#N`; before, it dropped them, so a product-manager grooming md2pdf.me never saw md2pdf's issues. The not-on-the-board check still covers only the current repo by default, because a board can hold a few of another repo's issues on purpose (claude-kit's holds some of umami's and tapestry's). `plan owner/repo…` checks those repos too, and `plan` names the repos it skipped. The skill and the grooming guide note that another repo's issues carry that repo's milestones, never this repo's goals.
