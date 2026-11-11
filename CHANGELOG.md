@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## v1.0.3
+
+- `kit:roadmap`'s `roadmap.sh plan` covers a Project shared by several repos (#24). It lists every open item on the board, showing another repo's issues, blockers and PRs as `owner/repo#N`; before, it dropped them, so a product-manager grooming md2pdf.me never saw md2pdf's issues. The not-on-the-board check still covers only the current repo by default, because a board can hold a few of another repo's issues on purpose (claude-kit's holds some of umami's and tapestry's). `plan owner/repo…` checks those repos too, and `plan` names the repos it skipped. The skill and the grooming guide note that another repo's issues carry that repo's milestones, never this repo's goals.
+
+Extension headings: none. A repo whose board holds another repo's whole plan (md2pdf.me holds md2pdf's) says so in its CLAUDE.md Roadmap section, with the setup template's new optional **Shared board** bullet, so its product-manager runs `roadmap.sh plan owner/repo`.
+
 ## v1.0.2
 
 - A PR says `Part of #N` instead of `Fixes #N` while an acceptance criterion can only be checked after merge, such as a run in a fresh session or a production check (#48). Merging with `Fixes #N` closed the issue and moved it to Done with that check still open. `kit:do-issue` step 7 has the rule: keep closing keywords for #N out of the PR body and the commits, name the remaining criteria in the PR body, then record their results on the issue and ask the person to close it. `kit:roadmap` and its CLAUDE.md template point to it.

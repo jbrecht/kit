@@ -64,6 +64,16 @@ roadmap.sh issues        # every open issue with its body
 gh issue view N --comments
 ```
 
+**A board shared by several repos:** `plan` lists every open item on the Project, showing
+another repo's issues as `owner/repo#N`. Its not-on-the-board check covers only this repo,
+since a board may hold a few of another repo's issues on purpose; `plan` names the repos it
+skipped. When another repo's whole plan lives on this board, the Roadmap section says so, and
+you run `roadmap.sh plan owner/repo` to check that repo too. Read another repo's issue with
+`gh issue view N -R owner/repo --comments`: a bare `N` is this repo's issue. Milestones belong to
+one repo, so another repo's issues carry that repo's milestones, or none, never this repo's
+goals, and the Goals view can't group them under this repo's goals. `milestones`, `issues`,
+`set`, `block` and `sub` work on this repo's issues only.
+
 **New work comes up** (a bug, a follow-up, an idea mid-task): file an issue rather than doing
 it on the spot, unless the owner says otherwise. Folding it into the current change hides it
 from the plan. Search for duplicates first (`gh issue list --state all --search "<terms>"`).

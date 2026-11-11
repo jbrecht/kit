@@ -116,6 +116,7 @@ exactly one place:
 - **Standing priorities:** <e.g. "data safety comes first; launch work moves up as it settles">, or omit.
 - **The "<Repo> Roadmap" Project** (<project URL>) holds **Priority** (Now/Next/Later) and
   **Status** (Todo/In Progress/Done). Card order within a column is the sequence.
+- **Shared board:** the Project also holds <owner/repo>'s plan; check it with `roadmap.sh plan <owner/repo>`. Or omit.
 - **Blocked-by links** record real dependencies. Big issues split into sub-issues.
 - **Why** a decision was made goes in the issue, as a "Decision (<Owner>, date)" line or a comment.
 

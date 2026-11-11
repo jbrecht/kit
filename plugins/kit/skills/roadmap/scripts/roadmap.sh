@@ -3,8 +3,9 @@
 # repo (or $ROADMAP_PROJECT="owner/number") and resolves field and option ids at run time.
 #
 #   roadmap.sh project                  # owner, number, id and URL of the repo's Project
-#   roadmap.sh plan                     # open issues in board order: priority, status, milestone, idle days,
-#                                       #   sub-issues, blockers, PRs, branches; then issues missing from the board
+#   roadmap.sh plan [OWNER/REPO…]       # open issues in board order, from every repo on the board: priority,
+#                                       #   status, milestone, idle days, sub-issues, blockers, PRs, branches;
+#                                       #   then this repo's (and each named repo's) issues missing from the board
 #   roadmap.sh issues                   # open issues with bodies and comment counts
 #   roadmap.sh milestones               # milestones in order, with open/closed counts
 #   roadmap.sh set N [N…] FIELD OPTION  # e.g. set 12 Status "In Progress"; adds each issue to the Project if needed
@@ -80,6 +81,7 @@ case "$cmd" in
     ;;
 
   plan)
+    for r in "$@"; do [[ $r =~ ^[^/[:space:]]+/[^/[:space:]]+$ ]] || die "not an owner/repo: $r"; done
     resolve_project
     # One paginated query, in board (POSITION) order, so card order within a column is kept.
     items=$(g api graphql --paginate -F id="$P_ID" -f query='
@@ -98,34 +100,51 @@ case "$cmd" in
               subIssuesSummary { total completed }
               blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
               linkedBranches(first: 5) { nodes { ref { name } } }
-              closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number } }
+              closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number repository { nameWithOwner } } }
             } } } } } } }' --jq '.data.node.items.nodes[]' | jq -s .)
     now=$(date +%s)
     {
       printf '#\tPRIORITY\tSTATUS\tMILESTONE\tLABELS\tIDLE\tCMTS\tSUBS\tLINKS\tTITLE\n'
+      # Items from other repos on a shared board show as owner/repo#N.
       jq -r --arg repo "$REPO" --argjson now "$now" '
-        .[] | select(.content.number and .content.repository.nameWithOwner == $repo and .content.state == "OPEN")
+        def ref: if .repository.nameWithOwner == $repo then "#\(.number)"
+                 else "\(.repository.nameWithOwner)#\(.number)" end;
+        .[] | select(.content.number and .content.state == "OPEN")
         | .content as $c
-        | ([ ($c.blockedBy.nodes[] | select(.state == "OPEN")
-               | if .repository.nameWithOwner == $repo then "blocked-by:#\(.number)"
-                 else "blocked-by:\(.repository.nameWithOwner)#\(.number)" end),
-             ($c.closedByPullRequestsReferences.nodes[] | "pr:#\(.number)"),
+        | ([ ($c.blockedBy.nodes[] | select(.state == "OPEN") | "blocked-by:\(ref)"),
+             ($c.closedByPullRequestsReferences.nodes[] | "pr:\(ref)"),
              ($c.linkedBranches.nodes[] | "branch:\(.ref.name)") ] | join(" ")) as $links
-        | [ "#\($c.number)", (.priority.name // "NO PRIORITY"), (.status.name // "NO STATUS"),
-            ($c.milestone.title // "backlog"), ([$c.labels.nodes[].name] | join(",")),
+        | [ ($c | ref), (.priority.name // "NO PRIORITY"), (.status.name // "NO STATUS"),
+            ($c.milestone.title // "backlog"), ([$c.labels.nodes[].name] | join(",") | if . == "" then "-" else . end),
             "\((($now - ($c.updatedAt | fromdateiso8601)) / 86400) | floor)d",
             ($c.comments.totalCount | tostring),
             (if $c.subIssuesSummary.total > 0 then "\($c.subIssuesSummary.completed)/\($c.subIssuesSummary.total)" else "-" end),
             (if $links == "" then "-" else $links end), $c.title ] | @tsv' <<<"$items"
     } | column -t -s $'\t'
-    # Open issues that aren't on the Project at all.
-    on_board=$(jq --arg repo "$REPO" '[.[] | select(.content.repository.nameWithOwner == $repo) | .content.number | select(.)]' <<<"$items")
-    missing=$(g issue list -R "$REPO" --state open --limit 1000 --json number,title \
-      | jq -r --argjson on "$on_board" '.[] | select(.number as $n | $on | index($n) | not)
-          | "  #\(.number) \(.title)"')
+    # Open issues that aren't on the Project at all, from this repo and the repos named. Not every
+    # repo with items on the board: a board can hold a few of another repo's issues on purpose.
+    # gh spells each repo as GitHub does, so it matches the board's nameWithOwner whatever case was typed.
+    checked=$REPO
+    for r in "$@"; do checked+=$'\n'$(g repo view "$r" --json nameWithOwner --jq .nameWithOwner); done
+    checked=$(awk '!seen[$0]++' <<<"$checked")
+    missing=""
+    while read -r r; do
+      on_board=$(jq --arg r "$r" '[.[] | select(.content.repository.nameWithOwner == $r) | .content.number | select(.)]' <<<"$items")
+      prefix=""; [[ $r == "$REPO" ]] || prefix=$r
+      missing+=$(g issue list -R "$r" --state open --limit 1000 --json number,title \
+        | jq -r --argjson on "$on_board" --arg p "$prefix" '.[] | select(.number as $n | $on | index($n) | not)
+            | "  \($p)#\(.number) \(.title)"')$'\n'
+    done <<<"$checked"
+    missing=$(sed '/^$/d' <<<"$missing")
     echo
     if [[ -n "$missing" ]]; then echo "NOT ON THE PROJECT:"; echo "$missing"
-    else echo "All open issues are on the Project."; fi
+    else echo "All open issues in $(paste -sd , - <<<"$checked" | sed 's/,/, /g') are on the Project."; fi
+    unchecked=$(jq -r '.[].content.repository.nameWithOwner // empty' <<<"$items" | sort -u \
+      | grep -vxF -f <(echo "$checked") || true)
+    if [[ -n "$unchecked" ]]; then
+      echo "Also on the board, not checked for missing issues: $(paste -sd ' ' - <<<"$unchecked")"
+      echo "  Only if the Roadmap section says this board holds a repo's whole plan: roadmap.sh plan <that repo>"
+    fi
     ;;
 
   issues)
@@ -201,7 +220,7 @@ case "$cmd" in
     ;;
 
   *)
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac
