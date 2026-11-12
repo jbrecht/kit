@@ -2,6 +2,13 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## v1.1.1
+
+- `kit:probe` runs on Haiku, through `model: haiku` in its frontmatter (#70). It runs at Haiku's default effort, not the session's. Before, it ran on the session's model, usually Opus. To run it on another model once, pass the Agent tool's `model`, which wins over the frontmatter. The roster in `plugins/kit/README.md` gains a Model column.
+- `kit:release-engineer` and `kit:product-manager` stay on the session's model. In a comparison on umami (#70), Sonnet fell short at its default effort and at `effort: high`. At each effort, one of three release-engineer runs gave a "conditional GO" with the targeted e2e not run, which the core forbids; every Opus run said NO-GO. At high effort, product-manager consistently raised two of the six product decisions the Opus runs did, against a bar of five, and drafted fewer issues.
+
+Extension headings: none. No repo changes anything.
+
 ## v1.1.0
 
 - `kit:security-reviewer` raises risks that need no attacker (#55). When it can't construct an exploit path but a change widens what a destructive operation can reach, such as which database a reset may target, or contradicts a recorded rule (a spec, `CLAUDE.md`, the conventions it imports) about which data, environments or access an operation may touch, it puts the change in a new **Decisions for you** section, after the findings and without a severity. Anything with an exploit path stays a ranked finding. Before, the rule that every finding is an exploit path filtered these out: in pilot-forge's comparison, no run of the core raised that pilot-forge PR #31 made a hosted Supabase project resettable, against its spec and the never-reset-a-remote-database rule, while every run of the old copy did. Its description and the roster now name destructive operations as a reason to run it.
