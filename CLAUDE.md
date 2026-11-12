@@ -26,7 +26,7 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
   - An agent the core starts or loads is `` `kit:<name>` ``, backticked: "plan it with `kit:product-manager`". The hook loads a repo's extension only for an agent started by that name.
   - A reviewer, wherever it's listed, stays bare without backticks: `kit:review`'s step 3 picks kit's copy or the repo's own until it migrates. So does an agent named as a role or lane: "Not for reviewing code (code-reviewer)", "route it to security-reviewer".
   - Never backtick a bare name: backticks mark an exact name to invoke. Literal strings (hook section headers, frontmatter `skills:`, file paths) stay as they are.
-- Frontmatter: `name`, `description` (when to use it and when not to), `tools` (always including `Skill`). Reviewers leave out `Agent` and editing tools. No `hooks`, `mcpServers` or `permissionMode`; plugin agents ignore them.
+- Frontmatter: `name`, `description` (when to use it and when not to), `tools` (always including `Skill`). Reviewers leave out `Agent` and editing tools. No `model` or `effort` unless a comparison shows the agent holds up on that model at that effort (#70); the agent then runs at that model's default effort unless `effort` says otherwise, and the README roster's Model column records it. No `hooks`, `mcpServers` or `permissionMode`; plugin agents ignore them.
 
 ## Roadmap
 
