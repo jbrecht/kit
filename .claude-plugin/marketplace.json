@@ -13,7 +13,7 @@
         "source": "git-subdir",
         "url": "https://github.com/jbrecht/kit.git",
         "path": "plugins/kit",
-        "ref": "v1.1.0"
+        "ref": "v1.1.1"
       }
     }
   ]
