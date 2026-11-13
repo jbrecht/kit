@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## v1.2.0
+
+- New skill `/kit:pdf-check` (#65): a script and a method for checking what a PDF really looks like. `pdfcheck.py` renders pages to PNG, prints each page's text and finds which page a line lands on, lists link annotations (an unresolved link shows as `UNRESOLVED` instead of crashing) and the fonts a PDF uses, and diffs two PDFs, or two folders of them, page by page, writing before, after and diff images of each differing page. It uses poppler when installed and Swift/PDFKit on a Mac with nothing installed, and says what to install when neither is there. `selftest.py` checks it works in the current environment. The skill body is the method sessions kept relearning: render a baseline alongside the change so the check can fail, render both in the same environment with a light color scheme forced, measure the noise by comparing the baseline with itself, show the images with `open -a Preview`, and name what the check didn't cover. It starts from md2pdf.me's `tools/pdf-check` (jbrecht/md2pdf.me#60).
+
+Extension headings: new, in `.claude/kit/skills/pdf-check.md`: `## Producing the PDF` (how to build the PDF under test and a baseline from `main`) and `## Notes` (unstable inputs, measured noise). No existing extension changes. md2pdf.me can move its project skill's PDF tooling into this extension and delete its copies of `pdfdiff.swift`, `pdfpages.swift` and `pdffonts.py`.
+
 ## v1.1.1
 
 - `kit:probe` runs on Haiku, through `model: haiku` in its frontmatter (#70). It runs at Haiku's default effort, not the session's. Before, it ran on the session's model, usually Opus. To run it on another model once, pass the Agent tool's `model`, which wins over the frontmatter. The roster in `plugins/kit/README.md` gains a Model column.
