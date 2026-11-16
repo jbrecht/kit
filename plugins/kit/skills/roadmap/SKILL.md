@@ -45,8 +45,10 @@ new issues proposed by agents. Agents may:
 - record blocked-by links and sub-issues that the owner has agreed to.
 
 Agents propose, but don't make, changes to Priority, milestones, card order, or closing
-issues. Write proposals as `#N → field → new value — reason` so the owner can approve them in
-one pass. This keeps the owner in charge of sequence, which is the point of the whole system.
+issues. Write proposals as `#N → field → current value → new value — reason`, and a new goal
+as `new goal → <Title> → <one-line description> — reason`, so the owner can approve them in one
+pass and the approved list becomes `roadmap.sh apply`'s change file line for line. This keeps
+the owner in charge of sequence, which is the point of the whole system.
 
 ## Everyday operations
 
@@ -72,7 +74,7 @@ you run `roadmap.sh plan owner/repo` to check that repo too. Read another repo's
 `gh issue view N -R owner/repo --comments`: a bare `N` is this repo's issue. Milestones belong to
 one repo, so another repo's issues carry that repo's milestones, or none, never this repo's
 goals, and the Goals view can't group them under this repo's goals. `milestones`, `issues`,
-`set`, `block` and `sub` work on this repo's issues only.
+`set`, `apply`, `block` and `sub` work on this repo's issues only.
 
 **New work comes up** (a bug, a follow-up, an idea mid-task): file an issue rather than doing
 it on the spot, unless the owner says otherwise. Folding it into the current change hides it
@@ -109,6 +111,41 @@ step 7 has the rule).
 roadmap.sh block N M     # N is blocked by M
 roadmap.sh sub P C       # C becomes a sub-issue of P
 ```
+
+**Apply an approved list of changes** (a grooming run's proposals, once the owner approves
+them): write the approved lines to a change file, one tab-separated change per line, and run
+`apply` on it. Don't apply them one `set` at a time, and never start two `roadmap.sh` writers
+in parallel: one `apply` keeps every write serial and paced.
+```
+new-goal	Sessions coordinate	One-line description of the goal
+12	Priority	Later	Next
+15	Priority	none	Now
+18	milestone	Second wave	Sessions coordinate
+20	close	open	not planned	Superseded by #12: the fix landed there.
+```
+- An issue line is the issue, the field, the value it had when the list was read, and the new
+  value. The field is a single-select field on the Project (Priority, Status), `milestone`, or
+  `close`, whose values are `open`, `completed` and `not planned`. `none` is an empty value, so
+  it clears a field or a milestone; `plan`'s `NO PRIORITY`, `NO STATUS` and `backlog` mean
+  `none` too. A current value that isn't one of the field's options (or an existing
+  milestone) is refused before any issue is read, rather than reported as moved. A `close`
+  line may carry a fifth column, a comment posted just after the close.
+- A `new-goal` line creates a milestone. New goals come last, after every existing goal, since
+  a milestone's number is its place in the order; to put one earlier, the owner reorders the
+  goals by hand.
+
+```bash
+roadmap.sh apply changes.tsv --check   # reads only: each line will change, is already done, or has moved
+roadmap.sh apply changes.tsv           # the same check, then new goals first and the rest in file order
+```
+Just before each write, `apply` reads the field again. A line whose value is no longer the one
+in the file has **moved**: someone changed it since the list was read. It skips that line and
+lists it at the end, for the owner to look at again. A line that already has its new value
+counts as done, so after a refusal you rerun the same file and nothing is written twice. It
+stops at the first refusal, prints the reset times and lists the lines it didn't apply. It
+can't change card order; the owner drags cards on the board. On a Project whose workflows
+close an issue when its Status becomes Done, a Status line to Done closes the issue too, so
+use a `close` line for that instead.
 
 **Record a decision:** add a `Decision (<Owner>, YYYY-MM-DD): …` line to the issue body
 (`gh issue edit N --body-file …`) or a comment (`gh issue comment N`). Use the date the owner

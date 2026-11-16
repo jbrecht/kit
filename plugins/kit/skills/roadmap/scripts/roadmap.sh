@@ -9,6 +9,8 @@
 #   roadmap.sh issues                   # open issues with bodies and comment counts
 #   roadmap.sh milestones               # milestones in order, with open/closed counts
 #   roadmap.sh set N [N…] FIELD OPTION  # e.g. set 12 Status "In Progress"; adds each issue to the Project if needed
+#   roadmap.sh apply FILE [--check]     # apply an approved change list, skipping lines whose value has moved;
+#                                       #   --check only reports what it would do (format in SKILL.md)
 #   roadmap.sh block N M                # issue N is blocked by issue M
 #   roadmap.sh sub PARENT CHILD         # CHILD becomes a sub-issue of PARENT
 #   roadmap.sh limit                    # is GitHub accepting calls, and when do the limits reset?
@@ -194,6 +196,280 @@ case "$cmd" in
     done
     ;;
 
+  apply)
+    usage="usage: roadmap.sh apply FILE [--check]"
+    check=0 file=""
+    for a in "$@"; do
+      case $a in
+        --check) check=1 ;;
+        -*) die "$usage" ;;
+        *) [[ -z $file ]] || die "$usage"; file=$a ;;
+      esac
+    done
+    [[ -n $file ]] || die "$usage"
+    [[ -r $file ]] || die "can't read $file"
+
+    trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; s=${s%"${s##*[![:space:]]}"}; printf %s "$s"; }
+    lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
+
+    # One entry per change: kind (goal, field, milestone, close), issue, field, value when read,
+    # new value, extra (a goal's description or a close's comment), line number in the file.
+    K=() N=() F=() OLD=() NEW=() X=() LNO=() FID=() OID=()
+    lno=0
+    while IFS= read -r line || [[ -n $line ]]; do
+      lno=$((lno + 1)); line=${line%$'\r'}
+      [[ -n $(trim "$line") ]] || continue
+      # Split on tabs by hand: read with IFS=tab would merge empty columns.
+      cols=(); rest=$line
+      while [[ $rest == *$'\t'* ]]; do cols+=("$(trim "${rest%%$'\t'*}")"); rest=${rest#*$'\t'}; done
+      cols+=("$(trim "$rest")")
+      nc=${#cols[@]}
+      while [[ $nc -gt 1 && -z ${cols[$((nc - 1))]} ]]; do unset "cols[$((nc - 1))]"; nc=$((nc - 1)); done
+      if [[ ${cols[0]} == new-goal ]]; then
+        [[ $nc -le 3 && -n ${cols[1]:-} ]] || die "line $lno: expected new-goal<TAB>title[<TAB>description]"
+        K+=(goal) N+=("") F+=("") OLD+=("") NEW+=("${cols[1]}") X+=("${cols[2]:-}")
+      elif [[ ${cols[0]} =~ ^#?[0-9]+$ ]]; then
+        [[ $nc -ge 4 && $nc -le 5 ]] || die "line $lno: expected issue<TAB>field<TAB>current<TAB>new"
+        n=${cols[0]#\#} fld=$(lower "${cols[1]}") old=${cols[2]} new=${cols[3]}
+        [[ -n $old && -n $new ]] || die "line $lno: the current and new values can't be empty (use none)"
+        if [[ $(lower "$old") == none ]]; then old=none; fi
+        if [[ $(lower "$new") == none ]]; then new=none; fi
+        case $fld in
+          milestone)
+            kind=milestone ;;
+          close)
+            kind=close
+            old=$(lower "${old//_/ }") new=$(lower "${new//_/ }")
+            [[ $old == open || $old == completed || $old == "not planned" || $old == duplicate ]] \
+              || die "line $lno: an issue's close state is open, completed, not planned or duplicate, not \"${cols[2]}\""
+            [[ $new == open || $new == completed || $new == "not planned" ]] \
+              || die "line $lno: close takes open, completed or not planned, not \"${cols[3]}\"" ;;
+          *)
+            kind=field fld=${cols[1]}
+            # roadmap.sh plan prints an empty field as "NO PRIORITY", "NO STATUS".
+            if [[ $(lower "$old") == "no $(lower "$fld")" ]]; then old=none; fi ;;
+        esac
+        [[ $nc -eq 4 || $kind == close ]] || die "line $lno: only a close line takes a fifth column (its comment)"
+        K+=("$kind") N+=("$n") F+=("$fld") OLD+=("$old") NEW+=("$new") X+=("${cols[4]:-}")
+      else
+        die "line $lno: not new-goal or an issue number of $REPO (apply works on this repo's issues only): $line"
+      fi
+      LNO+=("$lno") FID+=("") OID+=("")
+    done <"$file"
+    count=${#K[@]}
+    [[ $count -gt 0 ]] || die "no changes in $file"
+
+    # Check every line before reading anything from the board, so a typo never stops a run halfway.
+    MS=$(g api "repos/$REPO/milestones?state=all&per_page=100")
+    ms_number() { jq -r --arg t "$1" '.[] | select(.title == $t) | .number' <<<"$MS"; }
+    goal_in_file() {
+      local j
+      for ((j = 0; j < count; j++)); do
+        if [[ ${K[$j]} == goal && ${NEW[$j]} == "$1" ]]; then return 0; fi
+      done
+      return 1
+    }
+    fields=""
+    for ((i = 0; i < count; i++)); do
+      for ((j = 0; j < i; j++)); do
+        if [[ ${K[$i]} == goal && ${K[$j]} == goal && ${NEW[$i]} == "${NEW[$j]}" ]] \
+          || [[ ${K[$i]} != goal && ${N[$i]} == "${N[$j]}" && $(lower "${F[$i]}") == $(lower "${F[$j]}") ]]; then
+          die "line ${LNO[$i]} repeats line ${LNO[$j]}"
+        fi
+      done
+      case ${K[$i]} in
+        milestone)
+          # roadmap.sh plan prints an issue without a milestone as "backlog", unless a goal has that
+          # name or this file creates one.
+          if [[ $(lower "${OLD[$i]}") == backlog && -z $(ms_number "${OLD[$i]}") ]]; then OLD[i]=none; fi
+          if [[ $(lower "${NEW[$i]}") == backlog && -z $(ms_number "${NEW[$i]}") ]] && ! goal_in_file "${NEW[$i]}"; then
+            NEW[i]=none
+          fi
+          old=${OLD[$i]} new=${NEW[$i]} known=0
+          [[ $old == none || -n $(ms_number "$old") ]] \
+            || die "line ${LNO[$i]}: no milestone \"$old\", the current value. If it was renamed or deleted since the list was read, read the board again."
+          if [[ $new == none || -n $(ms_number "$new") ]]; then known=1; fi
+          for ((j = 0; j < count; j++)); do
+            if [[ ${K[$j]} == goal && ${NEW[$j]} == "$new" ]]; then known=1; fi
+          done
+          [[ $known -eq 1 ]] || die "line ${LNO[$i]}: no milestone \"$new\", and no new-goal line creates it" ;;
+        field)
+          if [[ -z $fields ]]; then
+            resolve_project
+            fields=$(g project field-list "$P_NUMBER" --owner "$P_OWNER" --format json)
+          fi
+          ids=$(jq -r --arg f "$(lower "${F[$i]}")" --arg o "${NEW[$i]}" --arg c "${OLD[$i]}" '
+              .fields[] | select((.name | ascii_downcase) == $f and .options)
+              | [.name, .id, ((.options[] | select(.name == $o) | .id) // "-"),
+                 ([.options[] | select(.name == $c)] | length)] | @tsv' <<<"$fields")
+          [[ -n $ids ]] || die "line ${LNO[$i]}: no single-select field \"${F[$i]}\" on the Project (or milestone, or close)"
+          IFS=$'\t' read -r 'F[i]' 'FID[i]' 'OID[i]' old_ok <<<"$ids"
+          [[ ${NEW[$i]} == none || ${OID[$i]} != - ]] \
+            || die "line ${LNO[$i]}: field \"${F[$i]}\" has no option \"${NEW[$i]}\""
+          [[ ${OLD[$i]} == none || $old_ok -gt 0 ]] \
+            || die "line ${LNO[$i]}: field \"${F[$i]}\" has no option \"${OLD[$i]}\", the current value (none means empty). If it was renamed since the list was read, read the board again." ;;
+      esac
+    done
+
+    # CUR, the value now (and for a Project field, URL and ITEM, the issue's card or "-").
+    read_current() {
+      local i=$1 out is_pr ms st reason
+      case ${K[$i]} in
+        goal)
+          MS=$(g api "repos/$REPO/milestones?state=all&per_page=100") || return 1
+          CUR=none; [[ -z $(ms_number "${NEW[$i]}") ]] || CUR=${NEW[$i]} ;;
+        milestone|close)
+          out=$(g api "repos/$REPO/issues/${N[$i]}" \
+            --jq '[(.pull_request != null), (.milestone.title // "none"), .state, (.state_reason // "completed")] | @tsv') || return 1
+          IFS=$'\t' read -r is_pr ms st reason <<<"$out"
+          [[ $is_pr == false ]] || die "line ${LNO[$i]}: #${N[$i]} is a pull request, not an issue"
+          if [[ ${K[$i]} == milestone ]]; then CUR=$ms
+          elif [[ $st == open ]]; then CUR=open
+          else CUR=${reason//_/ }; fi ;;
+        field)
+          out=$(g api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" -F n="${N[$i]}" -f f="${F[$i]}" -f query='
+              query($owner: String!, $name: String!, $n: Int!, $f: String!) {
+                repository(owner: $owner, name: $name) { issue(number: $n) { url
+                  projectItems(first: 20) { nodes { id project { id }
+                    fieldValueByName(name: $f) { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } }' \
+            --jq ".data.repository.issue as \$i | ([\$i.projectItems.nodes[] | select(.project.id == \"$P_ID\")][0]) as \$it
+                  | [\$i.url, (\$it.id // \"-\"), (\$it.fieldValueByName.name // \"none\")] | @tsv") || return 1
+          IFS=$'\t' read -r URL ITEM CUR <<<"$out" ;;
+      esac
+    }
+
+    # OUT (done, moved or change) and W, the writes it takes.
+    classify() {
+      local i=$1
+      OUT=change W=1
+      if [[ $CUR == "${NEW[$i]}" ]]; then OUT=done W=0
+      elif [[ ${K[$i]} != goal && $CUR != "${OLD[$i]}" ]]; then OUT=moved W=0
+      elif [[ ${K[$i]} == field && $ITEM == - ]]; then W=2          # add the card, then set the field
+      elif [[ ${K[$i]} == close && -n ${X[$i]} ]]; then W=2; fi     # close, then comment
+    }
+
+    describe() {
+      if [[ ${K[$1]} == goal ]]; then printf 'line %s  new goal "%s"' "${LNO[$1]}" "${NEW[$1]}"
+      else printf 'line %s  #%s %s: %s → %s' "${LNO[$1]}" "${N[$1]}" "${F[$1]}" "${OLD[$1]}" "${NEW[$1]}"; fi
+    }
+
+    total=0 goals=0
+    for ((i = 0; i < count; i++)); do
+      read_current "$i" || exit 1
+      classify "$i"
+      case $OUT in
+        done) note="already done" ;;
+        moved) note="moved: it's now $CUR" ;;
+        change) note="will change"; [[ $W -eq 1 ]] || note+=" ($W writes)"
+                [[ ${K[$i]} != goal ]] || goals=$((goals + 1)) ;;
+      esac
+      echo "$(describe "$i")   $note"
+      total=$((total + W))
+    done
+    if [[ $goals -gt 0 ]]; then
+      last=$(jq -r 'max_by(.number) | .title // empty' <<<"$MS")
+      echo "New goals come last${last:+, after \"$last\"}, in this file's order. To put one earlier, reorder the goals by hand."
+    fi
+    echo "Writes: $total"
+    [[ $check -eq 0 ]] || exit 0
+    [[ $total -gt 0 ]] || { echo "Nothing to write."; exit 0; }
+
+    # New goals first, so the lines that use them find them; then the rest in file order.
+    order=()
+    for ((i = 0; i < count; i++)); do [[ ${K[$i]} != goal ]] || order+=("$i"); done
+    for ((i = 0; i < count; i++)); do [[ ${K[$i]} == goal ]] || order+=("$i"); done
+
+    wrote=0
+    # The pause before a line comes ahead of its re-read, so the read is as fresh as it can be.
+    # wpause then skips the line's first write and paces any second one.
+    fresh=0
+    wpause() {
+      if [[ $fresh -eq 1 ]]; then fresh=0
+      elif [[ $wrote -eq 1 ]]; then pause; fi
+      wrote=1
+    }
+
+    # g exits on any gh failure, so each write runs in a subshell and a failure returns here instead.
+    write_line() {
+      local i=$1 n=${N[$1]} num args
+      case ${K[$i]} in
+        goal)
+          args=(-f title="${NEW[$i]}"); [[ -z ${X[$i]} ]] || args+=(-f description="${X[$i]}")
+          wpause; (g api "repos/$REPO/milestones" "${args[@]}" >/dev/null) || return 1 ;;
+        field)
+          if [[ $ITEM == - ]]; then
+            wpause; ITEM=$(g project item-add "$P_NUMBER" --owner "$P_OWNER" --url "$URL" --format json --jq .id) || return 1
+          fi
+          args=(--single-select-option-id "${OID[$i]}"); [[ ${NEW[$i]} != none ]] || args=(--clear)
+          wpause; (g project item-edit --id "$ITEM" --project-id "$P_ID" --field-id "${FID[$i]}" "${args[@]}" >/dev/null) || return 1 ;;
+        milestone)
+          num=null
+          if [[ ${NEW[$i]} != none ]]; then
+            num=$(ms_number "${NEW[$i]}")
+            [[ -n $num ]] || { MS=$(g api "repos/$REPO/milestones?state=all&per_page=100") || return 1; num=$(ms_number "${NEW[$i]}"); }
+            [[ -n $num ]] || { echo "roadmap.sh: no milestone \"${NEW[$i]}\"" >&2; return 1; }
+          fi
+          wpause; (g api -X PATCH "repos/$REPO/issues/$n" -F milestone="$num" >/dev/null) || return 1 ;;
+        close)
+          if [[ ${NEW[$i]} == open ]]; then args=(-f state=open -f state_reason=reopened)
+          else args=(-f state=closed -f state_reason="${NEW[$i]// /_}"); fi
+          wpause; (g api -X PATCH "repos/$REPO/issues/$n" "${args[@]}" >/dev/null) || return 1
+          # After the close, so a rerun never posts the comment twice.
+          if [[ -n ${X[$i]} ]]; then
+            CLOSED=1
+            wpause
+            if ! (g api "repos/$REPO/issues/$n/comments" -f body="${X[$i]}" >/dev/null); then
+              echo "roadmap.sh: #$n is ${NEW[$i]}, but its comment wasn't posted. Post it by hand once GitHub accepts calls:" >&2
+              echo "  gh issue comment $n --body $(printf %q "${X[$i]}")" >&2
+              return 1
+            fi
+          fi ;;
+      esac
+    }
+
+    stop() {
+      local p
+      echo "Stopped. Not applied:"
+      for ((p = $1; p < count; p++)); do echo "  $(describe "${order[$p]}")"; done
+      report_moved
+      echo "Once the error above is dealt with (for a refusal, once roadmap.sh limit says GitHub accepts calls), rerun the same file: lines already applied count as done, so nothing is written twice."
+      exit 1
+    }
+
+    report_moved() {
+      local m
+      if [[ ${#moved[@]} -gt 0 ]]; then
+        echo "Moved since the list was read, so not applied; ask the owner about these:"
+        for m in "${moved[@]}"; do echo "  $m"; done
+      fi
+    }
+
+    echo
+    applied=0 already=0 moved=()
+    for ((p = 0; p < count; p++)); do
+      i=${order[$p]}
+      # Read again just before writing: someone may have changed it since the check.
+      if [[ $wrote -eq 1 ]]; then pause; fi
+      fresh=1
+      read_current "$i" || stop "$p"
+      classify "$i"
+      case $OUT in
+        done) echo "$(describe "$i")   already done"; already=$((already + 1)) ;;
+        moved) echo "$(describe "$i")   moved: it's now $CUR, skipped"; moved+=("$(describe "$i") (now $CUR)") ;;
+        change)
+          CLOSED=0
+          if ! write_line "$i"; then
+            if [[ $CLOSED -eq 1 ]]; then p=$((p + 1)); fi   # closed, only the comment failed
+            stop "$p"
+          fi
+          echo "$(describe "$i")   applied"; applied=$((applied + 1)) ;;
+      esac
+    done
+    echo
+    echo "Applied $applied, already done $already, moved ${#moved[@]}."
+    report_moved
+    ;;
+
   block)
     [[ $# -eq 2 ]] || die "usage: roadmap.sh block ISSUE BLOCKER"
     g api -X POST "repos/$REPO/issues/$1/dependencies/blocked_by" \
@@ -220,7 +496,7 @@ case "$cmd" in
     ;;
 
   *)
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac
