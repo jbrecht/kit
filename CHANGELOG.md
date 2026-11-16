@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## v1.3.1
+
+- `kit:roadmap`'s `roadmap.sh apply --check` counts adding an issue's card once per issue, not once per line (#82). Before, a file with two or more Project-field lines (Priority, Status) for an issue not yet on the board counted the card add on each of them, so the write count it printed, and the "more than about 20 writes" warning that rests on it, came out high; in the v1.3.0 smoke test it said 6 where the run made 5. The real run was already right: it adds the card once and re-reads each field before writing it.
+
+Extension headings: none.
+
 ## v1.3.0
 
 - `kit:roadmap`'s `roadmap.sh apply FILE` applies an approved list of changes in one paced process (#76). The file has one tab-separated change per line: an issue, a field (a Project single-select field such as Priority or Status, `milestone`, or `close`), the value it had when the list was read, and the new value; `none` clears a value, and `new-goal` lines create milestones. `apply --check` reads only: it reports each line as will change, already done or moved (its value is no longer the one in the file) and counts the writes. The real run creates new goals first, re-reads each field just before writing it, skips a line that has moved and lists it for the owner, and stops at the first refusal with the reset times and the lines it didn't apply. A line already at its new value counts as done, so a rerun after a refusal writes nothing twice. Before, the main session applied a grooming run's approved proposals with one `roadmap.sh set` or `gh` call at a time, overwriting any change made since the grooming read; run in parallel, as Code Mode does, those calls were a burst of writes.
