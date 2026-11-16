@@ -353,10 +353,14 @@ case "$cmd" in
       else printf 'line %s  #%s %s: %s → %s' "${LNO[$1]}" "${N[$1]}" "${F[$1]}" "${OLD[$1]}" "${NEW[$1]}"; fi
     }
 
-    total=0 goals=0
+    # carded lists the off-board issues whose card add is already counted: a run adds it once.
+    total=0 goals=0 carded=" "
     for ((i = 0; i < count; i++)); do
       read_current "$i" || exit 1
       classify "$i"
+      if [[ ${K[$i]} == field && $ITEM == - && $OUT == change ]]; then
+        if [[ $carded == *" ${N[$i]} "* ]]; then W=1; else carded+="${N[$i]} "; fi
+      fi
       case $OUT in
         done) note="already done" ;;
         moved) note="moved: it's now $CUR" ;;
