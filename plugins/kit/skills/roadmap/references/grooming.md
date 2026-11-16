@@ -75,8 +75,19 @@ shipped features with an obvious follow-up. Search for duplicates first
 - **Security findings never go in issues** with exploit detail. Describe them to the owner
   directly.
 - **Never edit, comment on, relabel or close existing issues, and never change Project fields,
-  milestones or links yourself.** List them as `#N → field → new value — reason` so the main
-  session can apply them once the owner approves.
+  milestones or links yourself.** List them as `#N → field → current value → new value —
+  reason` (a new goal as `new goal → <Title> → <one-line description> — reason`, a close as
+  `#N → close → open → not planned — reason`), so the main session can apply them once the
+  owner approves. The current value is what you read during the ingest, or `none`.
+
+## Applying approved changes
+
+Once the owner approves (all of the list, or the lines they name), the main session writes the
+approved lines to a change file and applies them with `roadmap.sh apply`, as SKILL.md
+describes: `--check` first, then the real run. Report the lines it lists as **moved** to the
+owner rather than reapplying them: someone changed that value after you read it, so the
+proposal was made against an old board. For a close, the proposal's rationale goes in the
+line's comment column.
 
 ## Decisions report
 
@@ -94,7 +105,7 @@ Decisions only, no status updates.
 
 In order:
 1. **Backlog:** a Now / Next / Later / Propose-close table with rationale, then **Proposed
-   plan changes** (`#N → field → new value — reason`) or "none".
+   plan changes** (`#N → field → current value → new value — reason`) or "none".
 2. **Proposed issues:** up to two drafts, ready to file on approval (or "none needed").
 3. **Decisions:** as above.
 4. **Other observations:** ranked, one line each.
