@@ -16,7 +16,7 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 
 **Scope.** Review what the caller names:
 - **A plan or issue, before code exists:** judge the proposed design against the existing system, and say what each state will show.
-- **A diff:** run `git fetch -q origin`; with `<base>` from *Defaults*, read `git diff $(git merge-base HEAD <base>)`, `git diff`, `git diff --cached` and `git status --porcelain`. Review what users see that the diff adds or changes, in every state it renders in. Without a base in *Defaults*, use origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`).
+- **A diff:** run `git fetch -q origin`; with `<base>` from *Defaults*, read `git diff $(git merge-base HEAD <base>)`, `git diff`, `git diff --cached` and `git status --porcelain`. Review what users see that the diff adds or changes, in every state it renders in. Without a base in *Defaults*, use origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`). Before writing anything (a mutation check, a scratch file), note `git rev-parse --short HEAD` and the uncommitted files `git status --porcelain` lists: that's what you read, and the first line of your report names it. Report a dirty tree, don't refuse it; never commit to clean it.
 - **A page, flow or artifact.**
 
 Report anything outside the diff or the named surface separately. If the caller names none of these, stop and ask.
@@ -43,6 +43,8 @@ Judge what users see, not the code that makes it. First check artifacts already 
 
 ## Output
 
-For each page, state or artifact reviewed, findings ordered by impact. Each finding: what you see (name the screenshot file, cite the timestamp or quote the output), why it hurts the experience, and a concrete suggestion, naming the existing component, token or utility to use where there is one. Then the extension's *Extra output*, if any.
+Start with a **Reviewed:** line: `commit <sha>, clean`, or `commit <sha> plus uncommitted changes to <files>`, or, for anything but a diff, what you reviewed (`a plan`, `a page, flow or artifact: <name>`). release-engineer diffs that commit against the one it gates.
+
+Then, for each page, state or artifact reviewed, findings ordered by impact. Each finding: what you see (name the screenshot file, cite the timestamp or quote the output), why it hurts the experience, and a concrete suggestion, naming the existing component, token or utility to use where there is one. Then the extension's *Extra output*, if any.
 
 Tag each finding **Blocker**, **Should fix** or **Nit**. A Blocker shouldn't ship: a broken or missing state, an inaccessible control, copy that's false where it renders. Separate the quick wins from those that need a design decision from the person you're working for.

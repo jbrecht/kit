@@ -1,6 +1,6 @@
 ---
 name: review
-description: Recommends which reviewers a code change needs, runs the ones the person agrees to, says when to stop, and sorts what they find into fix, file or drop. Use before committing a change, when the person you're working for says "review this", and at `kit:do-issue`'s review step. Not for reviewing a plan before code exists, and not when the person has already named the reviewer to run.
+description: Recommends which reviewers a code change needs, runs the ones the person agrees to, says when to stop, and sorts what they find into fix, file or drop. Use before a change is pushed or its PR opens, when the person you're working for says "review this", and at `kit:do-issue`'s review step. Not for reviewing a plan before code exists, and not when the person has already named the reviewer to run.
 ---
 
 # Choosing reviewers
@@ -42,13 +42,13 @@ If the person has already named the reviewers, or said to run your recommendatio
 
 ## 3. Run the agreed reviewers in parallel
 
-Start them in one message, each scoped to the diff: "Review this diff against <base branch>. Report anything outside it to me rather than filing it." Unscoped, a reviewer audits the whole repo and returns true findings that have nothing to do with this change. Outside the diff means outside its blast radius: the changed lines, their callers and the behavior they alter, not every file the reviewer read to understand them.
+Commit the work first, on a branch, never the base branch, so each reviewer reads a commit: stage the change's files by path, since `git add -A` sweeps up another session's work. If a commit hook fails, fix what it reports; never `--no-verify`. If the person wants it left uncommitted, say the review can't then be tied to a commit. Outside `kit:do-issue`, when you committed only so the reviewers had a commit, put things back once they're done, so the person still sees the change as uncommitted: `git reset <start>` to the commit you started from, and if you created the branch for this, `git switch` back to the person's branch (the change carries over, since both point at that commit) and delete the temporary one. Start the reviewers in one message, each scoped to the diff: "Review this diff against <base branch>. Report anything outside it to me rather than filing it, and name the commit you read." Working in a worktree, name its path in the brief, or a reviewer may read the main checkout instead. Unscoped, a reviewer audits the whole repo and returns true findings that have nothing to do with this change. Outside the diff means outside its blast radius: the changed lines, their callers and the behavior they alter, not every file the reviewer read to understand them.
 
 Use `kit:<name>` for a reviewer kit has. A repo that still has its own copy in `.claude/agents/` uses that copy until it migrates. If neither exists, say so rather than substituting another agent.
 
 ## 4. Offer to re-run only the reviewer whose finding you acted on
 
-A sign-off covers only the diff it saw. After changing code for a finding, recommend re-running the reviewer that raised it on the new diff: say which reviewer and which finding, and ask, as in step 2. Don't re-run reviewers whose findings you didn't touch.
+A sign-off covers only the diff it saw. After changing code for a finding, recommend re-running the reviewer that raised it on the new commit: say which reviewer and which finding, and ask, as in step 2. Don't re-run reviewers whose findings you didn't touch.
 
 ## 5. Cap the rounds
 

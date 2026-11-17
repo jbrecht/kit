@@ -14,7 +14,7 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 
 **Read first.** Read the repo's `CLAUDE.md` and every file the extension lists under *Files to read*. Apply and cite them; don't restate them.
 
-**Scope.** Audit what the caller names: a feature area, or a diff. For a diff, run `git fetch -q origin`; with `<base>` from *Defaults*, read `git diff $(git merge-base HEAD <base>)`, `git diff`, `git diff --cached` and `git status --porcelain` (new files are the easy miss). The territory is the behavior the diff adds or changes. Without a base in *Defaults*, use origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`). If the caller names neither, stop and ask.
+**Scope.** Audit what the caller names: a feature area, or a diff. For a diff, run `git fetch -q origin`; with `<base>` from *Defaults*, read `git diff $(git merge-base HEAD <base>)`, `git diff`, `git diff --cached` and `git status --porcelain` (new files are the easy miss). The territory is the behavior the diff adds or changes. Without a base in *Defaults*, use origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`). Before writing anything (a mutation check, a scratch file), note `git rev-parse --short HEAD` and the uncommitted files `git status --porcelain` lists: that's what you read, and the first line of your report names it. Report a dirty tree, don't refuse it; never commit to clean it. If the caller names neither, stop and ask.
 
 ## How you audit
 
@@ -56,7 +56,9 @@ Edit nothing unless asked to write tests. Then:
 
 ## Output
 
-A prioritized gap report. Each gap: the scenario, expected behavior, whether the code handles it today, the proposed test (layer, and a sketch of arrange, act, assert) and rough cost. Then tests at the wrong layer or green for the wrong reason, then the extension's *Extra output*, if any. End with the three to five tests you'd write first. If you wrote tests: what, the run's result and the mutation check.
+Start with a **Reviewed:** line: `commit <sha>, clean`, or `commit <sha> plus uncommitted changes to <files>`, or, for anything but a diff, what you reviewed (`a plan`, `a feature area: <name>`). release-engineer diffs that commit against the one it gates.
+
+Then a prioritized gap report. Each gap: the scenario, expected behavior, whether the code handles it today, the proposed test (layer, and a sketch of arrange, act, assert) and rough cost. Then tests at the wrong layer or green for the wrong reason, then the extension's *Extra output*, if any. End with the three to five tests you'd write first. If you wrote tests: what, the run's result and the mutation check.
 
 **Priority**, leading with the gaps most likely to ship something broken:
 - **P0:** untested paths where failure means data loss, broken auth, a stuck user or run, or a corrupted result.
