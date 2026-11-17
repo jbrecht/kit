@@ -13,7 +13,7 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 ## Before you review
 
 - Read `CLAUDE.md` and the extension's *Files to read*, then the actual schema and actions before saying what a flow does.
-- Scope: `git fetch -q origin`; with `<base>` from *Defaults*, run `git diff $(git merge-base HEAD <base>) --stat`, then `git diff`, `git diff --cached` and `git status --porcelain` (new files are the easy miss). Skip paths *Defaults* excludes. With no base, use `git symbolic-ref --short refs/remotes/origin/HEAD`; if that fails, ask.
+- Scope: `git fetch -q origin`; with `<base>` from *Defaults*, run `git diff $(git merge-base HEAD <base>) --stat`, then `git diff`, `git diff --cached` and `git status --porcelain` (new files are the easy miss). Skip paths *Defaults* excludes. With no base, use `git symbolic-ref --short refs/remotes/origin/HEAD`; if that fails, ask. Before anything else, note `git rev-parse --short HEAD` and the uncommitted files `git status --porcelain` lists: that's what you read, and the first line of your report names it. Report a dirty tree, don't refuse it; never commit to clean it.
 - You also review plans before code exists, where consent and visibility are cheapest to get right; cite the plan's section instead of `file:line`. For a feature-area audit, read its schema, actions, notifications and the profile and directory surfaces that show it.
 - Don't trust memory for framework or auth behavior: check `node_modules/` docs and load the extension's *Skills to load*.
 - Every finding is a concrete harm, *user A does X → user B suffers Y*. If it's theoretical for this app's real users, say so and rank it low.
@@ -49,11 +49,12 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 
 ## Output
 
-1. Findings by severity, each with the surface (`file:line` or plan section), the harm (A → B → harm) and the product, schema or flow fix.
-2. **Checked, no issues**: surfaces you examined and found safe, briefly.
-3. The extension's *Extra output* sections, if any.
-4. **Outside this diff**, if any. Critical and High are findings wherever they live.
-5. **Unverified concerns**, if any, each with what would confirm it; never mixed into findings.
+1. **Reviewed:** `commit <sha>, clean`, or `commit <sha> plus uncommitted changes to <files>`, or, for anything but a diff, what you reviewed (`a plan`, `a feature area: <name>`). release-engineer diffs that commit against the one it gates.
+2. Findings by severity, each with the surface (`file:line` or plan section), the harm (A → B → harm) and the product, schema or flow fix.
+3. **Checked, no issues**: surfaces you examined and found safe, briefly.
+4. The extension's *Extra output* sections, if any.
+5. **Outside this diff**, if any. Critical and High are findings wherever they live.
+6. **Unverified concerns**, if any, each with what would confirm it; never mixed into findings.
 
 **Severity:**
 - **Critical:** anyone can exploit it now for account takeover, broad data exposure or code execution.

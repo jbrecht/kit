@@ -45,23 +45,47 @@ Name, in one line, each reviewer that these defaults or the extension call for a
 
 Write the code per the plan, in the main thread, not in a subagent: the main thread has the conversation, the plan and the repo's instructions, and the stop for approval sits between it and the person. Load the skills the extension's implementing section names.
 
+The base, `<base>` below, is origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`, such as `origin/main`), read after `git fetch`; a local `main` may be behind it. Before the first edit, check the checkout: if it holds changes you didn't make, or is on a branch other than the base that you didn't start, another session may be live there (sessions now commit as they go, so a clean tree proves nothing). Don't switch its branch; work in a worktree. Start a branch named for the issue from `<base>`, never on the base branch itself: `git switch -c <branch> --no-track <base>`, or `git worktree add --no-track -b <branch> <path> <base>`. Without `--no-track` the branch's upstream is the base, and step 6's reset would mistake it for the branch's own pushed commits. Commit locally as you go: the commits record what each reviewer read, and they keep the work if the session dies. Stage your own files by path; `git add -A` and `commit -a` sweep up another session's work. Give each commit a message that says what it does. If a commit hook fails, fix what it reports; never `--no-verify`. Keep closing keywords for #N (`Fixes`, `Closes`, `Resolves` and their other forms) out of every commit message: one that reaches the default branch closes the issue. Push nothing before the person approves (step 6).
+
 ## 4. Review
 
 Load `kit:review` on the diff. Give the person its recommendation, which reviewers and why, in one line, and wait: the person decides which run. Then follow `kit:review` for the rest: scope each reviewer to the diff, ask before re-running the one whose finding you acted on, cap the rounds, sort each finding into fix, file or drop, and put each decision a reviewer raises to the person and wait for their answer.
+
+Commit before each round of reviewers starts, so each one reads a commit, and note HEAD as it starts: a repo's own reviewer copy may not report the commit it read. Commit each fix for a finding on its own, with a message naming the reviewer and the finding, so the gate can tell which change after a reviewer's read answers which finding.
 
 **Filing.** Don't file on your own. Give the person the findings sorted into "file", ranked, and let them choose which become issues. If the extension sets a cap per PR, the surplus past it goes to the person as the same ranked list. A finding in `kit:review`'s first row (data loss, the product telling a user something false, a security gap) is always on the list, never dropped to fit a cap: "nobody will schedule it" is a reason to raise its priority, not to drop it.
 
 ## 5. Ship gate
 
-Run `kit:release-engineer` on the final diff, unless the extension's ship gate says otherwise. Give it the issue number and an account of which reviewers ran, on which commit, and what changed after, and, when code-reviewer didn't run, what `kit:review`'s docs check searched and changed; say which reviewers the person chose, so a smaller set than recommended reads as their decision, not a gap. Continue only on GO. A NO-GO comes back to you: fix it, ask before re-running the reviewer whose area the fix touched (as in `kit:review`'s step 4), then re-run the gate.
+Commit, then run `kit:release-engineer` on the final diff, unless the extension's ship gate says otherwise. Give it the issue number and an account of the review:
+- each reviewer's last **Reviewed:** line, quoted as it wrote it, or, for a reviewer that wrote none, the HEAD you noted when it started, marked as yours;
+- which reviewers the person chose, so a smaller set than recommended reads as their decision, not a gap;
+- each re-run the person declined;
+- each decision a reviewer put to the person, and the person's answer;
+- when code-reviewer didn't run, what `kit:review`'s docs check searched and changed.
+
+The gate works out what changed after each read itself, from the commits. Continue only on GO. A NO-GO comes back to you: fix it in its own commit, then, unless the fix is trivial by `kit:review`'s tiers, ask in one line about re-running each reviewer whose read predates it, recommending the one whose area it touched (as in `kit:review`'s step 4). Pass the ones the person declines to the gate, then re-run it.
 
 ## 6. Stop for approval
 
-When review and the gate pass, summarize and stop: what changed, what the reviewers and the gate found and what you did about it, what `kit:review`'s docs check searched and changed when code-reviewer didn't run, each decision a reviewer put to the person and their answer, and what you couldn't verify. Don't commit, push or open a PR until the person approves. The person may relax this ("open PRs as you go once reviewers sign off"); it then holds only for the batch they named.
+When review and the gate pass, summarize and stop: what changed, what the reviewers and the gate found and what you did about it, what `kit:review`'s docs check searched and changed when code-reviewer didn't run, each decision a reviewer put to the person and their answer, and what you couldn't verify. Local commits on the branch are fine; don't push or open a PR until the person approves.
+
+Before you stop, keep the commit the gate passed under a ref of its own, `git update-ref refs/kit/gated/<branch> HEAD`, which isn't a branch and isn't pushed. Then soft-reset, so the change shows as staged and the person can read it in one diff: to the branch's last pushed commit when it has one (`git reset --soft origin/<branch>`, as when a PR opened early), so the branch never diverges from the remote; otherwise to the merge base (`git reset --soft $(git merge-base HEAD <base>)`). Name the branch and the gated commit in the summary.
+
+The person may relax this ("open PRs as you go once reviewers sign off"); it then holds only for the batch they named. With no stop there's no reset and no gated ref: step 7 skips its check and its single commit, and pushes the branch's commits as they are.
 
 ## 7. Open the PR
 
-After approval, commit on a branch, open the PR with `Fixes #N` in its body, and report back. When an acceptance criterion can only be checked once the code is merged (a run in a fresh session, a production check), the gate lists it, and the PR says `Part of #N` instead: merging with `Fixes #N` would close the issue and move it to Done with that check still open. A closing keyword in a commit message closes it too, so keep `Fixes`, `Closes`, `Resolves` and their other forms for #N out of the commits as well. Name the remaining criteria in the PR body. Once they pass, record the results on the issue and ask the person to close it. The PR body carries the decision history: what was tried, what review caught, and why. That history doesn't go in code comments. Address the PR's findings before merge.
+After approval, with `<gated>` for `refs/kit/gated/<branch>` and the change's files those `git diff --name-only $(git merge-base <gated> <base>) <gated>` lists:
+- Unstage, by path, any file staged outside the change, such as another session's (`git restore --staged <file>`), and leave it as it is.
+- Check the change is still the commit the gate passed: `git diff --cached --quiet <gated>` (what's staged), `git diff --quiet -- <files>` (no edits on top; pass the paths themselves or `$(git diff --name-only …)` inline, since zsh doesn't split an unquoted variable and the check would then pass on one bogus path), and no new untracked files of yours in `git status --porcelain`.
+- Commit what's staged once on the branch, then check again with `git diff --quiet <gated> HEAD`: a commit hook that fixes files can change the commit's tree.
+
+When either check finds a difference, the person's own edits or a hook's included, it goes back through the gate, and through review if `kit:review` says the change needs it. Put it on top of the gated commit, so the gate still sees the commits behind each reviewer's read: `git reset --soft <gated>`, stage the difference by path, commit it, run the gate, and stop again as in step 6.
+
+Once both checks pass, push, delete the ref (`git update-ref -d refs/kit/gated/<branch>`), open the PR with `Fixes #N` in its body, and report back.
+
+When an acceptance criterion can only be checked once the code is merged (a run in a fresh session, a production check), the gate lists it, and the PR says `Part of #N` instead: merging with `Fixes #N` would close the issue and move it to Done with that check still open. Keep closing keywords for #N out of this commit's message too (step 3). Name the remaining criteria in the PR body. Once they pass, record the results on the issue and ask the person to close it. The PR body carries the decision history: what was tried, what review caught, and why. That history doesn't go in code comments. Address the PR's findings before merge.
 
 ## The PR is the last step
 

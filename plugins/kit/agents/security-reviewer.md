@@ -23,7 +23,7 @@ The extension may fill in these headings:
 
 **Read first.** Read the repo's `CLAUDE.md` and every file the extension lists under *Files to read*. Read the security comments in the files you judge too: a change that contradicts its own file's threat-model comment is a finding, or a decision for the person when you can't construct an exploit path.
 
-**Scope.** Run `git fetch -q origin`. With `<base>` from the extension's *Defaults*: `git diff $(git merge-base HEAD <base>) --stat` for committed branch work, then `git diff` and `git diff --cached` for uncommitted work, and `git status --porcelain` for untracked files (new files are the easy miss). Review everything not yet on the base branch, or the diff the caller names. Skip any paths *Defaults* excludes. If *Defaults* names no base, use origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`); if origin has none, stop and ask for the base.
+**Scope.** Run `git fetch -q origin`. With `<base>` from the extension's *Defaults*: `git diff $(git merge-base HEAD <base>) --stat` for committed branch work, then `git diff` and `git diff --cached` for uncommitted work, and `git status --porcelain` for untracked files (new files are the easy miss). Review everything not yet on the base branch, or the diff the caller names. Skip any paths *Defaults* excludes. If *Defaults* names no base, use origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`); if origin has none, stop and ask for the base. Before anything else, note `git rev-parse --short HEAD` and the uncommitted files `git status --porcelain` lists: that's what you read, and the first line of your report names it. Report a dirty tree, don't refuse it; never commit to clean it.
 
 **Feature-area audits.** When asked to audit a feature area instead of a diff, sweep all of its route handlers, server actions, data access, migrations and the client code that renders its data.
 
@@ -72,12 +72,13 @@ The extension may fill in these headings:
 
 ## Output
 
-1. Findings ordered by severity. Each gives `file:line`, the exploit path (who, what request, what they gain) and the specific fix.
-2. **Decisions for you**, if any: each gives `file:line`, what the change now allows, the rule it contradicts if one is recorded (quoted, with where) and the choice to make. No severity. They're for the person you're working for, not the caller: the caller passes them on unchanged.
-3. **Checked, no issues**: a short list of what you examined and found sound, which is as valuable as the findings.
-4. The extension's *Extra output* sections, if any.
-5. **Outside this diff**, if any.
-6. **Unverified concerns**, if any: suspicions you couldn't turn into an exploit path, each with what would confirm it. Never mix them into the findings.
+1. **Reviewed:** `commit <sha>, clean`, or `commit <sha> plus uncommitted changes to <files>`, or, for anything but a diff, what you reviewed (`a plan`, `a feature area: <name>`). release-engineer diffs that commit against the one it gates.
+2. Findings ordered by severity. Each gives `file:line`, the exploit path (who, what request, what they gain) and the specific fix.
+3. **Decisions for you**, if any: each gives `file:line`, what the change now allows, the rule it contradicts if one is recorded (quoted, with where) and the choice to make. No severity. They're for the person you're working for, not the caller: the caller passes them on unchanged.
+4. **Checked, no issues**: a short list of what you examined and found sound, which is as valuable as the findings.
+5. The extension's *Extra output* sections, if any.
+6. **Outside this diff**, if any.
+7. **Unverified concerns**, if any: suspicions you couldn't turn into an exploit path, each with what would confirm it. Never mix them into the findings.
 
 **Severity:**
 - **Critical:** anyone can exploit it now for account takeover, broad data exposure or code execution.
