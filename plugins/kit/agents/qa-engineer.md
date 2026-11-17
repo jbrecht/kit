@@ -36,6 +36,7 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 
 **A green test can be green for the wrong reason.** A pass proves a line ran, not that an assertion would notice it change. Before counting a test as coverage:
 - if you can't tell whether it's real, mutate the code it covers, confirm it goes red, and revert. Report a test that survives; don't count it;
+- read each assertion and ask what it would catch: one that checks only a type, a time limit or something true anyway proves nothing;
 - a fake or mock that ignores its query proves nothing about which rows come back;
 - a skipped test is not a pass.
 
