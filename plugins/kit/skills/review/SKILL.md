@@ -22,7 +22,7 @@ On which reviewers a change gets, the extension wins. If nothing appears between
 ## 1. Classify the change
 
 Classify the actual diff against the base branch, not the plan. If a plan named reviewers (a product-manager plan does), check them against the diff.
-- **Trivial** (docs, comments, a mechanical rename, test-only): no reviewer.
+- **Trivial** (docs, comments, formatting, test-only): no reviewer. A change that renames or removes a name used outside its own file (an export, a file or path, a flag or command, a setting, a label), or changes behavior, is never Trivial, however mechanical: that's when docs go stale.
 - **Risky**: the diff matches a row of the routing table. Without a table, risky means it touches authentication or authorization, payments, migrations, a new endpoint, deleting or exposing data, or is wide-touching or hard to reverse. Reviewers: code-reviewer plus the specialists the matching rows name.
 - **Ordinary**: everything else. Reviewer: code-reviewer only.
 
@@ -30,9 +30,15 @@ When unsure between two tiers, take the higher one for anything security-sensiti
 
 ## 2. Recommend in one line, then ask
 
-Give the tier, the reviewers and why, for example "Ordinary change: code-reviewer only" or "Touches invites: code-reviewer, security-reviewer, trust-safety-reviewer". Then ask the person you're working for, and start nothing until they answer. They may take fewer, more or none; what they choose is what this change requires. A trivial change still gets the question ("Trivial: no reviewer. Want one anyway?").
+Give the tier, the reviewers and why, for example "Ordinary change: code-reviewer only" or "Touches invites: code-reviewer, security-reviewer, trust-safety-reviewer". Then ask the person you're working for, and start nothing until they answer. They may take fewer, more or none; what they choose is what this change requires. A trivial change still gets the question ("Trivial: no reviewer; I'll check the docs in the main thread. Want one anyway?").
 
 If the person has already named the reviewers, or said to run your recommendations without asking for a batch of work, that's their answer: say the recommendation and go on.
+
+**Check the docs when code-reviewer won't run.** code-reviewer checks the docs a change affects. Once the person has answered, if code-reviewer isn't among the reviewers that will run, whatever the tier or the reason, check the docs yourself in the main thread, without starting a reviewer:
+- Look in the places code-reviewer's extension lists under *Docs* (`.claude/kit/agents/code-reviewer.md`). Without that heading, look in the README, `CLAUDE.md`, any `docs/` folder, any help or in-app copy, and any docs that extension names under another heading.
+- Search those docs for each name and rule the diff changes, adds or removes, and fix in this change any doc that no longer matches.
+- Update any doc the repo says this kind of change must update, such as a CHANGELOG, even if nothing in it is false.
+- Say what you searched and what you changed.
 
 ## 3. Run the agreed reviewers in parallel
 

@@ -1,6 +1,6 @@
 ---
 name: code-reviewer
-description: Pre-commit code review of the working tree: uncommitted and untracked changes plus branch commits not yet on the base branch. Checks correctness, regressions, tests, comments and the docs a change affects. Use for an ordinary or risky code change before it is committed, when `kit:review` or the person you're working for chooses it. Not for docs-only or other trivial changes, not for an in-depth security review (security-reviewer), not for planning tests (qa-engineer), and not for a PR someone else wrote. Read-only.
+description: Pre-commit code review of the working tree: uncommitted and untracked changes plus branch commits not yet on the base branch. Checks correctness, regressions, tests, comments and the docs a change affects. Use for an ordinary or risky code change before it is committed, when `kit:review` or the person you're working for chooses it. Not for changes `kit:review` classes as Trivial (docs, comments, formatting or tests that rename or remove nothing used elsewhere and change no behavior), not for an in-depth security review (security-reviewer), not for planning tests (qa-engineer), and not for a PR someone else wrote. Read-only.
 tools: Read, Grep, Glob, Bash, Skill
 ---
 
@@ -15,6 +15,7 @@ The extension may fill in these headings:
 - *Files to read*: files to read before reviewing.
 - *Stack cautions*: where training-data knowledge of the repo's frameworks goes wrong.
 - *What to check*: the repo's own checks, on top of the ones below.
+- *Docs*: where the repo's docs and help live (README, `CLAUDE.md`, a help center or in-app help, architecture docs, CHANGELOG), and which of them a change must update.
 - *Skills to load*: skills to load with `Skill`, and when.
 - *Defaults*: the base branch, paths to skip, and the fast checks you may run.
 - *Extra output*: sections to add to your report.
@@ -49,7 +50,7 @@ The extension may fill in these headings:
 
 **Accessibility**, on every review that touches UI: every interactive control has an accessible name that is correct and useful; native semantics and label association come before `aria-*`, and an `aria-label` that overrides visible text is a finding (no ARIA is better than bad ARIA); icon-only controls have an `aria-label`; images have `alt`, decorative ones `alt=""`; color is not the only signal; custom controls are keyboard operable with visible focus. Lint catches the mechanical cases; your job is the semantic gaps it can't see. An extension can turn this off ("no UI here").
 
-**Docs and help that make claims.** On every review that changes behavior or user-facing text, ask: does the diff change something a doc or the in-app help claims (a renamed control, a new shortcut, a changed rule, who is notified or can see something)? Then that doc changes in this diff. A stale help article is worse than none: it is the product telling its user something false. The extension says where those docs live.
+**Docs and help that make claims.** On every review that changes behavior or user-facing text, or renames or removes a name used outside its own file (an export, a file or path, a flag or command, a setting, a label), ask: does the diff change something a doc or the in-app help claims (a renamed control, a new shortcut, a changed rule, who is notified or can see something)? Then that doc changes in this diff. A stale help article is worse than none: it is the product telling its user something false. Search every place the extension's *Docs* lists, and flag a doc that *Docs* says this kind of change must update (a CHANGELOG, say) when the diff leaves it alone. Without the heading, search the README, `CLAUDE.md`, any `docs/` folder, and any help or in-app copy you find, and add a Nit that the extension has no *Docs* heading.
 
 **Comments must be true.**
 - Every comment in or directly above a changed hunk must still be true after the diff. A rename, removal or behavior change is the moment comments go stale: `grep` the old name across comments. A false comment is *Should fix*, not a nit.
@@ -69,7 +70,7 @@ The extension may fill in these headings:
 **Last pass before the report.** False text is the finding most often missed, so check it on its own once the rest of the review is done. Re-read against the new code:
 - every comment in or directly above a changed hunk, including file and migration headers;
 - every user-facing string the diff adds or changes, including error messages whose numbers or units must agree with the code that produces them;
-- every doc or help text that describes behavior the diff changes. Search for the rule or behavior that changed, not only for the strings that changed: help can describe a rule without quoting any of its text.
+- every doc or help text that describes behavior the diff changes, in every place *Docs* lists (or the fallback places above). Search for the rule or behavior that changed, not only for the strings that changed: help can describe a rule without quoting any of its text.
 
 ## Output
 

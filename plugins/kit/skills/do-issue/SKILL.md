@@ -53,11 +53,11 @@ Load `kit:review` on the diff. Give the person its recommendation, which reviewe
 
 ## 5. Ship gate
 
-Run `kit:release-engineer` on the final diff, unless the extension's ship gate says otherwise. Give it the issue number and an account of which reviewers ran, on which commit, and what changed after; say which reviewers the person chose, so a smaller set than recommended reads as their decision, not a gap. Continue only on GO. A NO-GO comes back to you: fix it, ask before re-running the reviewer whose area the fix touched (as in `kit:review`'s step 4), then re-run the gate.
+Run `kit:release-engineer` on the final diff, unless the extension's ship gate says otherwise. Give it the issue number and an account of which reviewers ran, on which commit, and what changed after, and, when code-reviewer didn't run, what `kit:review`'s docs check searched and changed; say which reviewers the person chose, so a smaller set than recommended reads as their decision, not a gap. Continue only on GO. A NO-GO comes back to you: fix it, ask before re-running the reviewer whose area the fix touched (as in `kit:review`'s step 4), then re-run the gate.
 
 ## 6. Stop for approval
 
-When review and the gate pass, summarize and stop: what changed, what the reviewers and the gate found and what you did about it, each decision a reviewer put to the person and their answer, and what you couldn't verify. Don't commit, push or open a PR until the person approves. The person may relax this ("open PRs as you go once reviewers sign off"); it then holds only for the batch they named.
+When review and the gate pass, summarize and stop: what changed, what the reviewers and the gate found and what you did about it, what `kit:review`'s docs check searched and changed when code-reviewer didn't run, each decision a reviewer put to the person and their answer, and what you couldn't verify. Don't commit, push or open a PR until the person approves. The person may relax this ("open PRs as you go once reviewers sign off"); it then holds only for the batch they named.
 
 ## 7. Open the PR
 
