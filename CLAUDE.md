@@ -18,6 +18,7 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 ## Tests
 
 - `tests/roadmap/run.sh` runs scenarios for `roadmap.sh apply`, `plan`, `claim`, `set`, `facts` and `issues` offline against a stub `gh` (`tests/roadmap/stub/gh`, whose GraphQL executor `stub/gql.py` refuses the queries GitHub refuses), and exits non-zero if any fails. A change to `roadmap.sh` runs it under `/bin/bash`, macOS's bash 3.2, and adds a scenario for what it changes. The `Roadmap script` check (`.github/workflows/roadmap.yml`) runs it on macOS and Linux for a PR that touches either.
+- `tests/hooks/run.sh` runs `load-extension.sh` against a scratch repo and worktree, checking which extension root it resolves and what it prints, and exits non-zero if any case fails. A change to the hook runs it under `/bin/bash` and adds a case for what it changes. The `Hook` check (`.github/workflows/hooks.yml`) runs it on macOS and Linux for a PR that touches either.
 - Tests live outside `plugins/kit/`: everything in there ships to every repo that uses kit.
 
 ## Writing cores
@@ -25,7 +26,7 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 - Write for whoever is driving: "the person you're working for", never "John". Jen and other collaborators run these agents.
 - Nothing about one repo goes in a core. It goes in that repo's extension.
 - Every agent core keeps the fallback line: "If no extension appears in your context but `.claude/kit/agents/<name>.md` exists, read it first."
-- Every skill includes its extension with `|| true` on the `cat`, or a repo without one breaks the skill.
+- Every skill includes its extension with `` !`cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/kit/skills/<name>.md" 2>/dev/null || true` ``: the same root the hook uses, the git top level of the session's working directory. Keep the `|| true`, or a repo without one breaks the skill, and keep the path inside the working directory, or Claude Code refuses the whole skill.
 - Naming other agents and skills:
   - A skill is always `` `kit:<name>` ``, backticked. Where the reader types it (the README's skills table, the CHANGELOG entry that adds a skill), `` `/kit:<name>` ``.
   - An agent the core starts or loads is `` `kit:<name>` ``, backticked: "plan it with `kit:product-manager`". The hook loads a repo's extension only for an agent started by that name.

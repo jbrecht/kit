@@ -31,7 +31,7 @@ linked Project; if there is none, the repo isn't set up yet (see Setup).
 A repo can add notes for this skill in `.claude/kit/skills/roadmap.md`, under `## Notes`. They appear here; the CLAUDE.md Roadmap section stays the main source.
 
 --- start of repo extension ---
-!`cat "${CLAUDE_PROJECT_DIR}/.claude/kit/skills/roadmap.md" 2>/dev/null || true`
+!`cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/kit/skills/roadmap.md" 2>/dev/null || true`
 --- end of repo extension ---
 
 ## Who decides what

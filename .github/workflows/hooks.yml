@@ -1,0 +1,28 @@
+name: Hook
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - plugins/kit/hooks/**
+      - tests/hooks/**
+      - .github/workflows/hooks.yml
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    # macOS for its bash 3.2 and BSD tools; Linux for bash 5 and the GNU tools.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run the hook tests
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then /bin/bash tests/hooks/run.sh; else bash tests/hooks/run.sh; fi

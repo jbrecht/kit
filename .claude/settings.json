@@ -1,9 +1,4 @@
 {
-  "permissions": {
-    "allow": [
-      "Bash(cat *)"
-    ]
-  },
   "enabledPlugins": {
     "kit@jbrecht": true
   },
