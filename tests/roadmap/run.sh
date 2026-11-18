@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline tests for roadmap.sh apply, against a stub gh (stub/gh). Each scenario checks its own
+# Offline tests for roadmap.sh apply, plan, claim and set, against a stub gh (stub/gh). Each scenario checks its own
 # output, exit status, writes and end state; the run exits 1 if any scenario fails.
 #
 #   tests/roadmap/run.sh [--keep] [path/to/roadmap.sh]
@@ -44,7 +44,9 @@ finish() {
 problem() { problems+="${problems:+$'\n'}$1"; }
 
 # rs ARGS…: run roadmap.sh apply; OUT is its stdout and stderr, RC its exit status.
-rs() { OUT=$("$BASH" "$RS" apply "$@" 2>&1); RC=$?; }
+rs() { rsx apply "$@"; }
+# rsx COMMAND ARGS…: the same for any command.
+rsx() { OUT=$("$BASH" "$RS" "$@" 2>&1); RC=$?; }
 
 expect_rc() { [[ $RC -eq $1 ]] || problem "exit status $RC, expected $1"; }
 
@@ -88,7 +90,26 @@ reset() {
  }}
 EOF
   clear_log
-  unset STUB_FAIL_AT STUB_ON_WRITE STUB_ITEM_ADDED
+  unset STUB_FAIL_AT STUB_ON_WRITE STUB_ITEM_ADDED STUB_PAGE_SIZE STUB_FAIL_READ STUB_FAIL_AFTER
+}
+
+# board_state ISSUES FOREIGN BOARD [FIELDS]: a board for plan, from JSON values: this repo's
+# issues, other repos' issues ({"owner/repo#N": {"state", "fields"}}), the cards in position order,
+# and optionally the Project's single-select fields ({"Priority": ["Now", …]}).
+board_state() {
+  printf '{"milestones":[],"issues":%s,"foreign":%s,"board":%s%s}\n' "$1" "$2" "$3" "${4:+,\"project_fields\":$4}" >"$STUB_STATE"
+}
+
+# plan_rows: the # and PRIORITY columns of plan's table (OUT before its first blank line), as
+# "#12 Later", one row per line. Not the spacing, which column -t lays out differently on Linux.
+plan_rows() { sed '/^$/q' <<<"$OUT" | sed '1d;/^$/d' | awk '{ print $1, $2 }'; }
+# plan_after: OUT after its first blank line, the checks below the table.
+plan_after() { sed '1,/^$/d' <<<"$OUT"; }
+
+# expect_lines GOT <<'EOF' … EOF: GOT exactly.
+expect_lines() {
+  local want; want=$(cat)
+  [[ $1 == "$want" ]] || problem "lines differ (- expected, + got):"$'\n'"$(diff -u <(printf '%s\n' "$want") <(printf '%s\n' "$1") | sed 1,2d)"
 }
 
 # tsv FILE LINE…: write a change file, with | for each tab.
@@ -735,6 +756,320 @@ expect_out <<<'roadmap.sh: line 2 repeats line 1'
 refused 'new-goal|Sessions coordinate' 'goal|Sessions coordinate|open|closed'
 expect_out <<<'roadmap.sh: line 2: goal "Sessions coordinate" is created by a new-goal line in this file, and a new goal starts open'
 expect_writes </dev/null
+
+scenario "23 plan names no other repo whose only card on the board is closed (#88)"
+board_state '{"12":{"item":"I_12","fields":{"Priority":"Now","Status":"Todo"}},"15":{"item":"I_15","fields":{}},"21":{"pr":true,"fields":{}}}' \
+  '{"other/x#4":{"state":"closed","fields":{"Priority":"Now","Status":"Done"}}}' '["12","other/x#4","draft","15"]'
+rsx plan
+expect_rc 0
+expect_lines "$(plan_rows)" <<'EOF'
+#12 Now
+#15 NO
+EOF
+expect_lines "$(plan_after)" <<<'All open issues in o/r are on the Project.'
+expect_writes </dev/null
+
+scenario "24 plan still names another repo with an open card, and only that one"
+board_state '{"12":{"item":"I_12","fields":{"Priority":"Now"}},"18":{"fields":{}}}' \
+  '{"other/x#5":{"fields":{"Priority":"Next"}},"other/y#4":{"state":"closed","fields":{}}}' '["other/y#4","12","other/x#5"]'
+rsx plan
+expect_rc 0
+expect_lines "$(plan_rows)" <<'EOF'
+#12 Now
+other/x#5 Next
+EOF
+expect_lines "$(plan_after)" <<'EOF'
+NOT ON THE PROJECT:
+  #18 Issue 18
+Also on the board, not checked for missing issues: other/x
+  Only if the Roadmap section says this board holds a repo's whole plan: roadmap.sh plan <that repo>
+EOF
+# Named, it's checked, so it isn't listed as unchecked.
+rsx plan other/x
+expect_lines "$(plan_after)" <<'EOF'
+NOT ON THE PROJECT:
+  #18 Issue 18
+EOF
+
+# Mixed priorities in card order, as a grooming run leaves them: field changes don't move cards.
+MIXED_ISSUES='{"12":{"item":"I_12","fields":{"Priority":"Later"}},"20":{"item":"I_20","fields":{"Priority":"Now"}},
+ "15":{"item":"I_15","fields":{}},"18":{"item":"I_18","fields":{"Priority":"Next"}},"3":{"item":"I_3","fields":{"Priority":"Now"},"milestone":"Goal one"},
+ "9":{"item":"I_9","fields":{"Priority":"Later"}},"7":{"item":"I_7","fields":{}},"30":{"fields":{}}}'
+MIXED_BOARD='["12","20","15","other/x#4","18","3","9","7"]'
+MIXED_ROWS='#20 Now
+other/x#4 Now
+#3 Now
+#18 Next
+#12 Later
+#9 Later
+#15 NO
+#7 NO'
+
+scenario "25 plan groups by Priority and keeps card order within each group (#89)"
+board_state "$MIXED_ISSUES" '{"other/x#4":{"fields":{"Priority":"Now"}}}' "$MIXED_BOARD"
+rsx plan
+expect_rc 0
+expect_lines "$(plan_rows)" <<<"$MIXED_ROWS"
+# One whole row, spaces squeezed, since column -t pads differently on Linux.
+expect_lines "$(grep '^#3 ' <<<"$OUT" | tr -s ' ')" <<<'#3 Now NO STATUS Goal one - 0d 0 - - Issue 3'
+expect_lines "$(plan_after)" <<'EOF'
+NOT ON THE PROJECT:
+  #30 Issue 30
+Also on the board, not checked for missing issues: other/x
+  Only if the Roadmap section says this board holds a repo's whole plan: roadmap.sh plan <that repo>
+EOF
+
+scenario "26 plan's groups follow the board's option order; a value that isn't an option comes before none"
+board_state '{"12":{"item":"I_12","fields":{"Priority":"Now"}},"15":{"item":"I_15","fields":{}},"18":{"item":"I_18","fields":{"Priority":"Someday"}},
+ "20":{"item":"I_20","fields":{"Priority":"Later"}},"3":{"item":"I_3","fields":{"Priority":"Next"}}}' '{}' '["12","15","18","20","3"]' \
+  '{"Status":["Todo","In Progress","Done"],"Horizon":["Now","Later"],"Priority":["Later","Next","Now"]}'
+rsx plan
+expect_rc 0
+expect_lines "$(plan_rows)" <<'EOF'
+#20 Later
+#3 Next
+#12 Now
+#18 Someday
+#15 NO
+EOF
+
+scenario "27 plan on a board with no Priority field keeps card order"
+board_state '{"12":{"item":"I_12","fields":{"Status":"Todo"}},"20":{"item":"I_20","fields":{}},"3":{"item":"I_3","fields":{}}}' '{}' '["12","20","3"]' \
+  '{"Status":["Todo","In Progress","Done"]}'
+rsx plan
+expect_rc 0
+expect_lines "$(plan_rows)" <<'EOF'
+#12 NO
+#20 NO
+#3 NO
+EOF
+expect_lines "$(plan_after)" <<<'All open issues in o/r are on the Project.'
+
+scenario "28 plan groups across pages"
+board_state "$MIXED_ISSUES" '{"other/x#4":{"fields":{"Priority":"Now"}}}' "$MIXED_BOARD"
+STUB_PAGE_SIZE=3 rsx plan
+expect_rc 0
+expect_lines "$(plan_rows)" <<<"$MIXED_ROWS"
+
+# jqs FILTER: change the stub's state.
+jqs() { jq "$1" "$STUB_STATE" >s && mv s "$STUB_STATE"; }
+
+scenario "29 claim sets Status to In Progress (#103)"
+rsx claim 12
+expect_rc 0
+expect_out <<<'#12: Status Todo → In Progress'
+expect_writes <<<'item-edit #12 Status=In Progress'
+expect_state '.issues["12"].fields.Status' '"In Progress"'
+
+scenario "30 claim refuses an issue that's already In Progress, writing nothing"
+jqs '.issues["12"].fields.Status = "In Progress"'
+rsx claim 12
+expect_rc 1
+expect_out <<'EOF'
+roadmap.sh: #12 is already In Progress: someone may be working on it.
+roadmap.sh: nothing claimed.
+EOF
+expect_writes </dev/null
+
+scenario "31 a batch with one issue taken or closed claims none"
+jqs '.issues["15"].fields.Status = "In Progress" | .issues["20"].state = "closed"'
+rsx claim 12 15 20
+expect_rc 1
+expect_out <<'EOF'
+roadmap.sh: #15 is already In Progress: someone may be working on it.
+roadmap.sh: #20 is closed: check the number.
+roadmap.sh: nothing claimed.
+EOF
+expect_writes </dev/null
+expect_state '.issues["12"].fields.Status' '"Todo"'
+
+scenario "32 a batch claims each issue, adding a card that isn't on the board, paced"
+rsx claim 12 '#18' 20 012
+expect_rc 0
+expect_out <<'EOF'
+#12: Status Todo → In Progress
+#18: Status none → In Progress (it wasn't on the board: added its card, with no Priority yet)
+#20: Status none → In Progress
+EOF
+expect_writes <<'EOF'
+item-edit #12 Status=In Progress
+item-add #18
+item-edit #18 Status=In Progress
+item-edit #20 Status=In Progress
+EOF
+expect_paced
+# The board's "item added" workflow set Todo first; the claim wrote over it.
+expect_state '[.issues["12","18","20"].fields.Status]' '["In Progress","In Progress","In Progress"]'
+# The documented undo for a claim that printed none.
+clear_log; rsx set 18 Status Todo
+expect_rc 0
+expect_writes <<<'item-edit #18 Status=Todo'
+rsx claim 18
+expect_rc 0
+expect_out <<<'#18: Status Todo → In Progress'
+
+scenario "33 claim refuses a pull request and bad arguments"
+rsx claim 21
+expect_rc 1
+expect_out <<'EOF'
+roadmap.sh: gh api failed: GraphQL: Could not resolve to an Issue with the number of 21.
+roadmap.sh: nothing claimed.
+EOF
+rsx claim
+expect_rc 1
+expect_out <<<'roadmap.sh: usage: roadmap.sh claim ISSUE [ISSUE…]'
+rsx claim 12 abc
+expect_rc 1
+expect_out <<<'roadmap.sh: not an issue number: abc'
+expect_writes </dev/null
+
+scenario "34 claim stops when an issue is taken between its read and its write"
+STUB_ON_WRITE='1:{"issue":15,"field":"Status","value":"In Progress"}' rsx claim 12 15 18
+expect_rc 1
+expect_out <<'EOF'
+#12: Status Todo → In Progress
+roadmap.sh: #15 went In Progress after this run read it: someone else may have just claimed it.
+Stopped. Claimed: #12. Not claimed: #15 #18.
+Ask the person whether to keep the claims above. Undo one with: roadmap.sh set N Status <the value it had, or Todo for none>
+EOF
+expect_writes <<<'item-edit #12 Status=In Progress'
+
+scenario "35 a refusal mid-claim says which issues to claim again"
+STUB_FAIL_AT=2 rsx claim 12 15 20
+expect_rc 1
+expect_out <<EOF
+#12: Status Todo → In Progress
+roadmap.sh: gh project failed: HTTP 403: You have exceeded a secondary rate limit.
+$REFUSAL
+Stopped. Claimed: #12. Not claimed: #15 #20.
+Once the error above is dealt with (if GitHub refused the call, once roadmap.sh limit says it accepts calls), run: roadmap.sh claim 15 20 (not the whole list: the issues this run claimed would be refused)
+A failed write can still land: if #15 reads In Progress now, this run claimed it, so leave it out of that rerun.
+EOF
+unset STUB_FAIL_AT; clear_log
+rsx claim 12 15 20
+expect_rc 1
+expect_out <<'EOF'
+roadmap.sh: #12 is already In Progress: someone may be working on it.
+roadmap.sh: nothing claimed.
+EOF
+rsx claim 15 20
+expect_rc 0
+expect_writes <<'EOF'
+item-edit #15 Status=In Progress
+item-edit #20 Status=In Progress
+EOF
+
+scenario "36 set adds an issue that isn't on the board, and refuses an unknown option"
+rsx set 18 '#12' 012 Priority Now
+expect_rc 0
+expect_out <<'EOF'
+#18: Priority = Now
+#12: Priority = Now
+EOF
+expect_writes <<'EOF'
+item-add #18
+item-edit #18 Priority=Now
+item-edit #12 Priority=Now
+EOF
+expect_paced
+clear_log
+rsx set 12 Priority Soon
+expect_rc 1
+expect_out <<<'roadmap.sh: field "Priority" has no option "Soon"'
+rsx set 12 Colour red
+expect_rc 1
+expect_out <<<'roadmap.sh: no field "Colour" on the Project'
+expect_writes </dev/null
+
+scenario "37 the usage lists every command"
+rsx
+expect_rc 1
+[[ $(head -1 <<<"$OUT") == "Roadmap helper for the repo in the current directory."* ]] || problem "usage doesn't start with the header: $(head -1 <<<"$OUT")"
+grep -q '^  roadmap.sh claim N \[N…\]' <<<"$OUT" || problem "usage has no claim line"
+[[ $(tail -1 <<<"$OUT") == "  roadmap.sh limit"* ]] || problem "usage doesn't end with the limit line: $(tail -1 <<<"$OUT")"
+
+scenario "38 claim stops on a refused card add, a refused re-read, or an issue closed after the read"
+STUB_FAIL_AT=2 rsx claim 12 18 20
+expect_rc 1
+expect_out <<EOF
+#12: Status Todo → In Progress
+roadmap.sh: gh project failed: HTTP 403: You have exceeded a secondary rate limit.
+$REFUSAL
+Stopped. Claimed: #12. Not claimed: #18 #20.
+Once the error above is dealt with (if GitHub refused the call, once roadmap.sh limit says it accepts calls), run: roadmap.sh claim 18 20 (not the whole list: the issues this run claimed would be refused)
+EOF
+expect_writes <<<'item-edit #12 Status=In Progress'
+reset
+# Reads 1-3 are the first pass; 4 and 5 re-read #12 and #15.
+STUB_FAIL_READ=5 rsx claim 12 15 20
+expect_rc 1
+expect_out <<EOF
+#12: Status Todo → In Progress
+roadmap.sh: gh api failed: HTTP 403: You have exceeded a secondary rate limit.
+$REFUSAL
+Stopped. Claimed: #12. Not claimed: #15 #20.
+Once the error above is dealt with (if GitHub refused the call, once roadmap.sh limit says it accepts calls), run: roadmap.sh claim 15 20 (not the whole list: the issues this run claimed would be refused)
+EOF
+expect_writes <<<'item-edit #12 Status=In Progress'
+reset
+STUB_ON_WRITE='1:{"issue":15,"field":"state","value":"closed"}' rsx claim 12 15
+expect_rc 1
+expect_out <<'EOF'
+#12: Status Todo → In Progress
+roadmap.sh: #15 was closed after this run read it.
+Stopped. Claimed: #12. Not claimed: #15.
+Ask the person whether to keep the claims above. Undo one with: roadmap.sh set N Status <the value it had, or Todo for none>
+EOF
+
+scenario "39 a refusal on the first write claims none, and the rerun is the whole list"
+STUB_FAIL_AT=1 rsx claim 12 15
+expect_rc 1
+expect_out <<EOF
+roadmap.sh: gh project failed: HTTP 403: You have exceeded a secondary rate limit.
+$REFUSAL
+Stopped. Claimed: none. Not claimed: #12 #15.
+Once the error above is dealt with (if GitHub refused the call, once roadmap.sh limit says it accepts calls), run: roadmap.sh claim 12 15
+A failed write can still land: if #12 reads In Progress now, this run claimed it, so leave it out of that rerun.
+EOF
+expect_writes </dev/null
+
+scenario "40 a write that lands but reports a failure: the rerun leaves that issue out"
+STUB_FAIL_AFTER=2 rsx claim 12 15 20
+expect_rc 1
+expect_out <<'EOF'
+#12: Status Todo → In Progress
+roadmap.sh: gh project failed: HTTP 502: Bad Gateway
+Stopped. Claimed: #12. Not claimed: #15 #20.
+Once the error above is dealt with (if GitHub refused the call, once roadmap.sh limit says it accepts calls), run: roadmap.sh claim 15 20 (not the whole list: the issues this run claimed would be refused)
+A failed write can still land: if #15 reads In Progress now, this run claimed it, so leave it out of that rerun.
+EOF
+expect_writes <<'EOF'
+item-edit #12 Status=In Progress
+item-edit #15 Status=In Progress
+EOF
+unset STUB_FAIL_AFTER; clear_log
+rsx claim 20
+expect_rc 0
+expect_writes <<<'item-edit #20 Status=In Progress'
+# Rerun as printed, without heeding the warning: #15 is refused and nothing is written.
+jqs '.issues["20"].fields.Status = "Todo"'; clear_log
+rsx claim 15 20
+expect_rc 1
+expect_out <<'EOF'
+roadmap.sh: #15 is already In Progress: someone may be working on it.
+roadmap.sh: nothing claimed.
+EOF
+expect_writes </dev/null
+
+scenario "41 claim reads every issue before writing: a failed read claims none; Done is claimable"
+rsx claim 12 21
+expect_rc 1
+expect_writes </dev/null
+expect_state '.issues["12"].fields.Status' '"Todo"'
+jqs '.issues["20"].fields.Status = "Done"'
+rsx claim 20
+expect_rc 0
+expect_out <<<'#20: Status Done → In Progress'
 
 finish
 echo

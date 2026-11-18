@@ -121,8 +121,9 @@ exactly one place:
 - **Why** a decision was made goes in the issue, as a "Decision (<Owner>, date)" line or a comment.
 
 New work becomes an issue first (labels, milestone, Status Todo); <Owner> sets Priority.
-Starting work on an issue: set its Status to In Progress, and put `Fixes #N` in the PR
-(`Part of #N` while a criterion can only be checked after merge; `kit:do-issue` step 7 has the rule).
+Starting work on an issue: claim it (`roadmap.sh claim N` sets Status to In Progress), and
+put `Fixes #N` in the PR (`Part of #N` while a criterion can only be checked after merge;
+`kit:do-issue` step 7 has the rule).
 Change Priority or milestones only with <Owner>'s approval.
 ```
 
