@@ -45,7 +45,7 @@ The roadmap is GitHub issues, managed with the `kit:roadmap` skill. Each kind of
 - **Why** a decision was made goes in the issue, as a "Decision (John, date)" line or a comment.
 
 New work becomes an issue first (labels, milestone, Status Todo); John sets Priority.
-Starting work on an issue: claim it (`roadmap.sh claim N` sets Status to In Progress), and put `Fixes #N` in the PR (`Part of #N` while a criterion can only be checked after merge or release).
+Starting work on an issue: claim it (`roadmap.sh claim N` sets Status to In Progress), and put `Fixes #N` in the PR (`Part of #N` while a criterion is deferred or can only be checked after merge or release; `kit:do-issue` step 7 has the rule).
 Change Priority or milestones only with John's approval.
 
 A kit issue filed in claude-kit (label `kit`) moves here with `gh issue transfer`. A transfer keeps blocked-by links and sub-issues, but not a milestone kit lacks, and bare `#N` references in the body then point at kit's issues: repoint them. It leaves the old card behind on claude-kit's board, still showing its Priority and Status, and doesn't add the issue to kit's board: add it here and delete the old card, as `kit:roadmap`'s "Move an issue to another repo" says.
