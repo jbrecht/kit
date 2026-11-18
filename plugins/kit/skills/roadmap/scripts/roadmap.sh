@@ -339,8 +339,10 @@ case "$cmd" in
         else [scan("(?:^|[/_-])([0-9]+)(?=[/_-]|$)") | .[0] | tonumber] end;
       # Paths named in backticks outside fenced blocks, that look like files or directories.
       def path_cands:
-        prose(65536) | join("\n")
-        | [scan("`([^`\n]{1,300})`") | .[0] | trim
+        # Split on backticks rather than scan with a regex: each match of a jq scan costs the
+        # length of the whole string, so a body full of names would take quadratic time.
+        [prose(65536)[] | split("`") | (if length % 2 == 0 then .[0:-1] else . end) as $s
+           | range(1; $s | length; 2) as $i | $s[$i] | select(length >= 1 and length <= 300) | trim
            | sub("(:[0-9]+(-[0-9]+)?|#L[0-9]+(-L?[0-9]+)?)$"; "")
            | select(test("^[A-Za-z0-9_.][A-Za-z0-9_.+@/-]*$") and (test("(^|/)\\.\\.(/|$)") | not)
                     and (test("\\.[A-Za-z][A-Za-z0-9]{0,5}$") or endswith("/")))]

@@ -1467,11 +1467,11 @@ start=$(date +%s)
 frs facts 7
 expect_rc 0
 [[ $(( $(date +%s) - start )) -le 15 ]] || problem "10 comments of 65535 lines took $(( $(date +%s) - start ))s"
-board_state "$(jq -nc '[range(1; 9) | {key: tostring, value: {item: null, fields: {}, body: ([range(0; 7000) | "`a\(.).js`"] | join(" "))}}] | from_entries')" '{}' '[]'
+board_state "$(jq -nc '[range(1; 21) | {key: tostring, value: {item: null, fields: {}, body: ([range(0; 7000) | "`a\(.).js`"] | join(" "))}}] | from_entries')" '{}' '[]'
 start=$(date +%s)
 frs facts
 expect_rc 0
-[[ $(( $(date +%s) - start )) -le 15 ]] || problem "8 issues of 7000 names took $(( $(date +%s) - start ))s"
+[[ $(( $(date +%s) - start )) -le 15 ]] || problem "20 issues of 7000 names took $(( $(date +%s) - start ))s"
 
 scenario "57 facts N… past 50 numbers takes one query per 50, and keeps plan's order"
 board_state "$(jq -nc '[range(1; 52) | {key: tostring, value: {item: null, fields: {}}}] | from_entries')" '{}' '[]'
