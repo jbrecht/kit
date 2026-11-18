@@ -15,6 +15,11 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 - Semver: a major bump when an existing extension heading or an output contract changes, so a repo's extensions or the agents that parse the output must change too, or when every consuming repo's settings must change; a minor bump for a new agent, skill or heading; a patch for anything else.
 - Everyone runs the one version the catalog names (#49). A worktree that hasn't merged `main` runs the new core with its old extensions, so a minor or patch release must still work with every repo's existing extensions. A major release's changelog entry names the extension changes each repo makes, in PRs merged straight after the catalog PR, and tells everyone to merge `main` into their open worktrees.
 
+## Tests
+
+- `tests/roadmap/run.sh` runs `roadmap.sh apply`'s scenarios offline against a stub `gh` (`tests/roadmap/stub/gh`), and exits non-zero if any fails. A change to `roadmap.sh` runs it under `/bin/bash`, macOS's bash 3.2, and adds a scenario for what it changes. The `Roadmap script` check (`.github/workflows/roadmap.yml`) runs it on macOS and Linux for a PR that touches either.
+- Tests live outside `plugins/kit/`: everything in there ships to every repo that uses kit.
+
 ## Writing cores
 
 - Write for whoever is driving: "the person you're working for", never "John". Jen and other collaborators run these agents.
