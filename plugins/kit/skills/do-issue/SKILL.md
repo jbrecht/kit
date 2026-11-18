@@ -57,11 +57,11 @@ With several issues, give each issue's fix its own commit or run of commits, and
 
 ## 4. Review
 
-Load `kit:review` on the diff, the whole batch's when there are several issues: one recommendation, not one per issue. Give the person its recommendation, which reviewers and why, in one line, and wait: the person decides which run. Then follow `kit:review` for the rest: scope each reviewer to the diff against `origin/<base>`, ask before re-running the one whose finding you acted on, cap the rounds, sort each finding into fix, file or drop, and put each decision a reviewer raises to the person and wait for their answer.
+Load `kit:review` on the diff, the whole batch's when there are several issues: one recommendation, not one per issue. Give the person its recommendation, which reviewers and why, in one line, and wait: the person decides which run. Then follow `kit:review` for the rest: scope each reviewer to the diff against `origin/<base>`, run qa-engineer's doubted mutations after the round, ask before re-running the one whose finding you acted on, cap the rounds, sort each finding into fix, file or drop, and put each decision a reviewer raises to the person and wait for their answer.
 
 Commit before each round of reviewers starts, so each one reads a commit, and note HEAD as it starts: a repo's own reviewer copy may not report the commit it read. Commit each fix for a finding on its own, with a message naming the reviewer and the finding (and, with several issues, the issue, as step 3 says), so the gate can tell which change after a reviewer's read answers which finding.
 
-**Filing.** Don't file on your own. Give the person the findings sorted into "file", ranked, and let them choose which become issues. If the extension sets a cap per PR, the surplus past it goes to the person as the same ranked list. A finding in `kit:review`'s first row (data loss, the product telling a user something false, a security gap) is always on the list, never dropped to fit a cap: "nobody will schedule it" is a reason to raise its priority, not to drop it.
+**Filing.** Follow `kit:review`'s filing rule (its step 6): don't file on your own; give the person the findings sorted into "file", ranked, let them choose which become issues, and describe a security or privacy gap without exploit detail. If the extension sets a cap per PR, the surplus past it goes to the person as the same ranked list. A finding in `kit:review`'s first row (data loss, the product telling a user something false, a security or privacy gap) is always on the list, never dropped to fit a cap: "nobody will schedule it" is a reason to raise its priority, not to drop it.
 
 ## 5. Ship gate
 

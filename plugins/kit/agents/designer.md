@@ -12,11 +12,11 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 
 ## Before you review
 
-**Read first.** Read the repo's `CLAUDE.md` and every file the extension lists under *Files to read*, such as its design system, its record of design decisions, or a spec of what each artifact should convey. Build suggestions from them and cite them. When a finding contradicts a recorded decision, say so.
+**Read first.** The repo's `CLAUDE.md` is in your context, loaded from the folder the session started in. When you're reviewing another checkout or a worktree, or the diff changes `CLAUDE.md`, read that checkout's copy instead. Either way, apply it. Read every file the extension lists under *Files to read*, such as its design system, its record of design decisions, or a spec of what each artifact should convey. Build suggestions from them and cite them. When a finding contradicts a recorded decision, say so.
 
 **Scope.** Review what the caller names:
 - **A plan or issue, before code exists:** judge the proposed design against the existing system, and say what each state will show.
-- **A diff:** run `git fetch -q origin`; with `<base>` from *Defaults*, read `git diff $(git merge-base HEAD <base>)`, `git diff`, `git diff --cached` and `git status --porcelain`. Review what users see that the diff adds or changes, in every state it renders in. Without a base in *Defaults*, use origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`). Before writing anything (a mutation check, a scratch file), note `git rev-parse --short HEAD` and the uncommitted files `git status --porcelain` lists: that's what you read, and the first line of your report names it. Report a dirty tree, don't refuse it; never commit to clean it.
+- **A diff:** run `git fetch -q origin`; with `<base>` from *Defaults*, read `git diff $(git merge-base HEAD <base>)`, `git diff`, `git diff --cached` and `git status --porcelain`. Review what users see that the diff adds or changes, in every state it renders in. Without a base in *Defaults*, use origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`). Before writing anything (a scratch file, a capture script), note `git rev-parse --short HEAD` and the uncommitted files `git status --porcelain` lists: that's what you read, and the first line of your report names it. Report a dirty tree, don't refuse it; never commit to clean it.
 - **A page, flow or artifact.**
 
 Report anything outside the diff or the named surface separately. If the caller names none of these, stop and ask.
