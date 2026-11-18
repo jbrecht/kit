@@ -14,15 +14,14 @@ Commit this to the repo's `.claude/settings.json`:
   "extraKnownMarketplaces": {
     "jbrecht": { "source": { "source": "github", "repo": "jbrecht/kit" }, "autoUpdate": true }
   },
-  "enabledPlugins": { "kit@jbrecht": true },
-  "permissions": { "allow": ["Bash(cat *)"] }
+  "enabledPlugins": { "kit@jbrecht": true }
 }
 ```
-Committing it is what turns kit on for everyone, so the file must be tracked in git. If the repo ignores `.claude/settings.json`, un-ignore it and move personal permissions and hooks to `.claude/settings.local.json`, which stays ignored. `Bash(cat *)` lets kit skills include the repo's extensions. Without it, a session that doesn't allow the command refuses the whole skill.
+Committing it is what turns kit on for everyone, so the file must be tracked in git. If the repo ignores `.claude/settings.json`, un-ignore it and move personal permissions and hooks to `.claude/settings.local.json`, which stays ignored. kit skills include the repo's extensions with a `cat`, which Claude Code runs without asking (tested on 2.1.327 in its default permission mode). If a session refuses a kit skill's include, on an older Claude Code or a stricter permission setup, add `"permissions": { "allow": ["Bash(cat *)"] }`.
 
 Each person working in the repo then sets up once:
 1. **Git credentials Claude Code can use.** You need read access to `jbrecht/kit`. Run `gh auth login`, then `gh auth setup-git`. The second is required: without it, installing kit fails with `could not read Username`.
-2. **Trust the repo.** Until you do, Claude Code ignores the repo's `.claude/settings.json`, so it neither knows about kit nor allows `Bash(cat *)`. Run `claude` in the repo from a terminal once and accept the dialog. Working in the repo from VS Code hasn't brought the dialog up, and `claude -p` in an untrusted repo warns "this workspace has not been trusted".
+2. **Trust the repo.** Until you do, Claude Code ignores the repo's `.claude/settings.json`, so it doesn't know about kit. Run `claude` in the repo from a terminal once and accept the dialog. Working in the repo from VS Code hasn't brought the dialog up, and `claude -p` in an untrusted repo warns "this workspace has not been trusted".
 3. **Install kit:** `claude plugin install kit@jbrecht --scope project` from the repo, or `/plugin` → kit → project scope. Trusting the repo doesn't install it, even on a machine that has never had kit. Until you do, `/plugin` shows kit with the error `Plugin "kit" not cached`.
 
 ### Just for you

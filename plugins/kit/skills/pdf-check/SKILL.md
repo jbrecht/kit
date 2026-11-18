@@ -10,7 +10,7 @@ The Read tool shows a short PDF's pages to you, but it needs poppler for a page 
 ## The repo's notes
 
 --- start of repo extension ---
-!`cat "${CLAUDE_PROJECT_DIR}/.claude/kit/skills/pdf-check.md" 2>/dev/null || true`
+!`cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/kit/skills/pdf-check.md" 2>/dev/null || true`
 --- end of repo extension ---
 
 A repo's extension may have two headings: `## Producing the PDF` (how to build the PDF under test, and a baseline from `main`, with any ports, servers or flags) and `## Notes` (inputs known to be unstable, measured noise, what a past check caught). On facts about the repo the extension wins.
