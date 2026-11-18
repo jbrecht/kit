@@ -1361,6 +1361,10 @@ gq 'query FactsT { repository(owner: "o", name: "r") { issue(number: 30) { nosuc
 [[ $RC -eq 1 && $GERR == "gh: Field 'nosuch' doesn't exist on type 'Issue'" ]] || problem "unknown field: $RC $GERR"
 gq 'query FactsT { repository(owner: "o", name: "r") { issues(states: OPEN) { nodes { number } } } }'
 [[ $RC -eq 1 && $GERR == "gh: You must provide a \`first\` or \`last\` value to properly paginate the \`issues\` connection." ]] || problem "no first: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { issue(number: 30) { comments { pageInfo { hasNextPage } } } } }'
+[[ $RC -eq 1 && $GERR == *"paginate the \`comments\` connection." ]] || problem "pageInfo without first: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { issue(number: 30) { comments { totalCount } } } }' --jq .data.repository.issue.comments.totalCount
+[[ $RC -eq 0 && $GOUT == 2 ]] || problem "totalCount alone needs no first: $RC $GOUT"
 gq 'query FactsT { repository(owner: "o", name: "r") { issue(number: 30) { comments(first: 101) { totalCount } } } }'
 [[ $RC -eq 1 && $GERR == *"exceeds the \`first\` limit of 100 records." ]] || problem "first 101: $RC $GERR"
 gq 'query FactsT($endCursor: String) { repository(owner: "o", name: "r") { issue(number: 30) { number } } }'
@@ -1533,6 +1537,60 @@ touch -t 202611051200 "$GR/.git/worktrees/wt12/FETCH_HEAD"
 frs facts
 [[ $(sed -n 2p <<<"$OUT") == "Remote branches as of the last fetch, 2026-11-05 12:00. Commits and branches are this checkout's." ]] || problem "a sibling worktree's fetch: $(sed -n 2p <<<"$OUT")"
 rm -f "$GR/.git/worktrees/wt12/FETCH_HEAD"; mv "$WD/FETCH_HEAD.saved" "$GR/.git/FETCH_HEAD"
+
+scenario "61 plan marks a PR from someone without write access as unverified, as facts does (#132)"
+board_state '{"12":{"item":"I_12","fields":{"Priority":"Now"}},"15":{"item":"I_15","fields":{"Priority":"Next"}}}' \
+  '{"other/x#4":{"fields":{"Priority":"Later"}}}' '["12","15","other/x#4"]'
+jqs '.prs = {"60": {"state": "OPEN", "closes": ["12"], "author": "mallory", "assoc": "NONE"},
+             "61": {"state": "MERGED", "closes": ["12"], "author": "pal", "assoc": "COLLABORATOR"},
+             "62": {"state": "CLOSED", "closes": ["15"], "author": "mallory", "assoc": "NONE"},
+             "63": {"state": "OPEN", "closes": ["15"], "author": null, "assoc": "CONTRIBUTOR"},
+             "64": {"state": "OPEN", "closes": ["15"], "assoc": "MEMBER"},
+             "other/x#9": {"state": "OPEN", "closes": ["other/x#4"], "author": "eve", "assoc": "FIRST_TIME_CONTRIBUTOR"}}'
+rsx plan
+expect_rc 0
+expect_lines "$(sed '/^$/q' <<<"$OUT" | sed '1d;/^$/d' | tr -s ' ')" <<'EOF'
+#12 Now NO STATUS backlog - 0d 0 - pr:#60 (unverified: by mallory (NONE)) pr:#61 Issue 12
+#15 Next NO STATUS backlog - 0d 0 - pr:#63 (unverified: by ghost (CONTRIBUTOR)) pr:#64 Issue 15
+other/x#4 Later NO STATUS backlog - 0d 0 - pr:other/x#9 (unverified: by eve (FIRST_TIME_CONTRIBUTOR)) Issue other/x#4
+EOF
+
+scenario "62 issues prints each issue's whole comment count, past gh's 100, and reads 100 issues a page (#134)"
+facts_state
+jqs '.issues["41"].thread = [range(0; 101) | {author: "a", assoc: "NONE", at: "2026-10-01T00:00:00Z", body: "c"}]
+     | .issues["41"].labels = ["bug", "skills"]'
+rsx issues 41 30
+expect_rc 0
+expect_lines "$(grep -A1 '^## ' <<<"$OUT" | grep -v '^--$')" <<'EOF'
+## #30 Thirty
+[] milestone: kit proven · updated 2026-11-02 · 2 comments
+## #41 Forty-one
+[bug, skills] milestone: backlog · updated 2026-11-01 · 101 comments
+EOF
+[[ $(queries) == "Issues" ]] || problem "queries: $(queries)"
+board_state "$(jq -nc '[range(1; 102) | {key: tostring, value: {item: null, fields: {}}}] | from_entries')" '{}' '[]'
+rsx issues
+expect_rc 0
+[[ $(grep -c '^## ' <<<"$OUT") -eq 101 && $(queries) == "Issues Issues" ]] || problem "101 issues: $(grep -c '^## ' <<<"$OUT") printed, queries $(queries)"
+# A refused page prints nothing: not the pages before it, nor an open issue as "not open".
+for k in 1 2; do
+  jqs 'del(.queries)'
+  STUB_FAIL_QUERY=Issues:$k rsx issues 101 5
+  expect_rc 1
+  grep -qE '^(## |Not open|jq: )' <<<"$OUT" && problem "page $k refused, yet it printed: $(grep -E '^(## |Not open|jq: )' <<<"$OUT" | head -2)"
+  grep -q 'roadmap.sh limit' <<<"$OUT" || problem "page $k refused without the rate-limit advice"
+done
+
+scenario "63 issues strips control characters without a gsub over the whole text (#136)"
+board_state "$(jq -nc '[range(1; 4) | {key: tostring, value: {item: null, fields: {},
+  title: ("t" + ("\u0001" * 300)), body: (("\r\n" * 16000) + ("\u0001 ­\u001b" * 8000))}}] | from_entries')" '{}' '[]'
+start=$(date +%s)
+rsx issues
+expect_rc 0
+[[ $(( $(date +%s) - start )) -le 5 ]] || problem "3 bodies of 64000 control characters took $(( $(date +%s) - start ))s"
+[[ $(grep -c '^## ' <<<"$OUT") -eq 3 ]] || problem "$(grep -c '^## ' <<<"$OUT") issues printed, expected 3"
+[[ $(LC_ALL=C grep -c $'[\x01\r\x1b]' <<<"$OUT") -eq 0 ]] || problem "control characters reached the output"
+[[ $(awk 'length($0) == 32000 && /^ +$/' <<<"$OUT" | wc -l | tr -d ' ') -eq 3 ]] || problem "a body's 32000 control characters aren't 32000 spaces"
 
 finish
 echo

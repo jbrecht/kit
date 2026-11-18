@@ -192,7 +192,9 @@ TYPES = {
         "timelineItems": field("Conn:IssueTimelineItems", conn(itemTypes="[IssueTimelineItemsItemType!]", since="DateTime", skip="Int"),
                                lambda o, a, c: c.timeline(o, a)),
         "comments": field("Conn:IssueComment", conn(), lambda o, a, c: c.comments(o)),
+        "labels": field("Conn:Label", conn(), lambda o, a, c: [{"name": l} for l in (o.get("raw") or {}).get("labels", [])]),
     },
+    "Label": {"name": field("String", {}, g("name"))},
     "SubIssuesSummary": {"total": field("Int", {}, g("total")), "completed": field("Int", {}, g("completed")),
                          "percentCompleted": field("Int", {}, g("percentCompleted"))},
     "LinkedBranch": {"ref": field("Ref", {}, g("ref"))},
@@ -311,7 +313,9 @@ def validate(typ, sel, path, decls):
             raise GQLError(f"Field '{name}' is missing required arguments: {', '.join(missing)}",
                            code="missingRequiredArguments", path=path + [alias])
         if ret.startswith("Conn:"):
-            if "first" not in args and "last" not in args:
+            # totalCount alone needs no bounds; nodes, edges or pageInfo do.
+            asks = [s for s in sub or [] if s[0] == "frag" or s[2] not in ("totalCount", "__typename")]
+            if "first" not in args and "last" not in args and asks:
                 raise GQLError(f"You must provide a `first` or `last` value to properly paginate the `{name}` connection.",
                                type="MISSING_PAGINATION_BOUNDARIES", path=path + [alias])
         if not leaf(ret) and sub is None:
@@ -344,6 +348,8 @@ def paginate(items, args, name, path):
         idx = [i for i in idx if i > int(m.group(1))]
     if args.get("first") is not None:
         page = idx[:args["first"]]; more = len(idx) > len(page)
+    elif "last" not in args:
+        page = []; more = False   # totalCount alone, which needs no bounds
     else:
         page = idx[-args["last"]:] if args["last"] else []; more = False
     return {"nodes": [items[i] for i in page], "totalCount": len(items),
