@@ -282,16 +282,17 @@ def cmd_links(args):
     return 0
 
 
-BASEFONT = re.compile(rb"/BaseFont\s*/([^\s/<>\[\]()]+)")
+# /FontName too: a Type 3 font has no /BaseFont and names itself only in its descriptor.
+FONTNAME = re.compile(rb"/(?:BaseFont|FontName)\s*/([^\s/<>\[\]()]+)")
 
 
 def fonts_by_regex(pdf):
-    """The /BaseFont names in the file and in every Flate stream, without poppler (fonts sit in object streams)."""
+    """The /BaseFont and /FontName names in the file and in every Flate stream, without poppler (fonts sit in object streams)."""
     data = open(pdf, "rb").read()
-    names = set(BASEFONT.findall(data))
+    names = set(FONTNAME.findall(data))
     for m in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.S):
         try:
-            names |= set(BASEFONT.findall(zlib.decompressobj().decompress(m.group(1))))
+            names |= set(FONTNAME.findall(zlib.decompressobj().decompress(m.group(1))))
         except zlib.error:
             pass
     return {re.sub(r"#([0-9A-Fa-f]{2})", lambda h: chr(int(h.group(1), 16)), n.decode("latin-1")) for n in names}

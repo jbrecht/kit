@@ -36,6 +36,13 @@ def write_pdf(path, lines, stamp):
     objs[2] = "<< /Type /Pages /Kids [%s] /Count %d >>" % (" ".join("%d 0 R" % page_ids[n] for n in pages), len(pages))
     objs[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
     objs[4] = "<< /Producer (pdf-check selftest) /CreationDate (D:%s) >>" % stamp
+    # A Type 3 font names itself only in its descriptor's /FontName, as Chrome writes the macOS UI font.
+    # No page uses it, so rendering is unchanged.
+    objs[5] = ("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 0 0] /FontMatrix [0.001 0 0 0.001 0 0] "
+               "/CharProcs << >> /Encoding << /Differences [] >> /FirstChar 0 /LastChar 0 /Widths [0] "
+               "/Resources << >> /FontDescriptor 6 0 R >>")
+    objs[6] = ("<< /Type /FontDescriptor /FontName /AAAAAA+.SFNS-Regular /Flags 32 /FontBBox [0 0 0 0] "
+               "/ItalicAngle 0 /Ascent 0 /Descent 0 /CapHeight 0 /StemV 0 >>")
     for n in pages:
         pid = page_ids[n]
         ops = ["BT /F1 14 Tf"]
@@ -164,6 +171,9 @@ def main():
 
         code, out = pdfcheck("fonts", base)
         check("fonts names Helvetica", code == 0 and "Helvetica" in out, out)
+
+        code, out = pdfcheck("--backend", "pdfkit", "fonts", base)  # the last --backend wins: the path without poppler
+        check("fonts without poppler names a Type 3 font by its /FontName", code == 0 and ": .SFNS-Regular, Helvetica" in out, out)
 
         code, out = pdfcheck("links", base)
         if code == 2 and "links needs Swift/PDFKit" in out:
