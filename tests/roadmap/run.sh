@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline tests for roadmap.sh apply, plan, claim and set, against a stub gh (stub/gh). Each scenario checks its own
+# Offline tests for roadmap.sh apply, plan, claim, set, facts and issues, against a stub gh (stub/gh). Each scenario checks its own
 # output, exit status, writes and end state; the run exits 1 if any scenario fails.
 #
 #   tests/roadmap/run.sh [--keep] [path/to/roadmap.sh]
@@ -986,6 +986,7 @@ rsx
 expect_rc 1
 [[ $(head -1 <<<"$OUT") == "Roadmap helper for the repo in the current directory."* ]] || problem "usage doesn't start with the header: $(head -1 <<<"$OUT")"
 grep -q '^  roadmap.sh claim N \[N…\]' <<<"$OUT" || problem "usage has no claim line"
+grep -q '^  roadmap.sh facts \[N…\]' <<<"$OUT" || problem "usage has no facts line"
 [[ $(tail -1 <<<"$OUT") == "  roadmap.sh limit"* ]] || problem "usage doesn't end with the limit line: $(tail -1 <<<"$OUT")"
 
 scenario "38 claim stops on a refused card add, a refused re-read, or an issue closed after the read"
@@ -1070,6 +1071,468 @@ jqs '.issues["20"].fields.Status = "Done"'
 rsx claim 20
 expect_rc 0
 expect_out <<<'#20: Status Done → In Progress'
+
+# --- facts and issues N --------------------------------------------------------------------------
+
+# A git checkout for facts, built once: commits, branches and files with fixed names and dates, and
+# git kept away from the user's own config (signing, hooks, identity).
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com \
+  GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+GR=$WD/repo
+gc() { GIT_AUTHOR_DATE="$1T12:00:00Z" GIT_COMMITTER_DATE="$1T12:00:00Z" git -C "$GR" "${@:2}" -q; }
+mkdir -p "$GR/docs/sub" "$GR/plugins/kit"
+git init -q "$GR" && git -C "$GR" symbolic-ref HEAD refs/heads/main
+for f in README.md docs/guide.md docs/sub/deep.md plugins/kit/a.md .env; do echo x >"$GR/$f"; done
+echo .env >"$GR/.gitignore"
+git -C "$GR" add README.md docs plugins .gitignore
+gc 2026-10-01 commit -m Initial
+gc 2026-10-02 commit --allow-empty -m "#7: seven"
+gc 2026-10-03 commit --allow-empty -m "Fix it (#78)"
+gc 2026-10-04 commit --allow-empty -m "#780 is not 78, nor is x#78, a/b/#78, #78a or &#78;"
+gc 2026-10-05 commit --allow-empty -m "O/R#78 counts, other/x#78 doesn't"
+gc 2026-10-06 commit --allow-empty -m "A body mention" -m "Part of #78"
+gc 2026-10-07 switch -c skills/78-facts
+gc 2026-10-07 commit --allow-empty -m "Work on the branch"
+gc 2026-10-08 switch main
+gc 2026-10-08 merge --no-ff -m "Merge pull request #90 from o/skills/78-facts" skills/78-facts
+gc 2026-10-09 branch release/v1.2.0
+gc 2026-10-09 branch skills/122-bug-bash
+gc 2026-10-09 branch fix_12_15
+gc 2026-10-09 branch dependabot/github_actions/checkout-4
+git -C "$GR" update-ref refs/remotes/origin/main main
+git -C "$GR" update-ref refs/remotes/origin/skills/78-facts skills/78-facts
+git -C "$GR" update-ref refs/remotes/origin/bugs/78-old main~1
+git -C "$GR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git -C "$GR" worktree add -q "$WD/wt12" -b skills/12-x main 2>/dev/null
+GIT_AUTHOR_DATE=2026-10-10T12:00:00Z GIT_COMMITTER_DATE=2026-10-10T12:00:00Z git -C "$WD/wt12" commit -q --allow-empty -m "#12 on its branch"
+# A stash isn't work: its commits say "WIP on skills/12-x: … #12 on its branch".
+echo y >>"$WD/wt12/README.md"; GIT_COMMITTER_DATE=2026-10-11T12:00:00Z git -C "$WD/wt12" stash -q
+# A symlinked directory, and an ignored file whose name sorts after a path through it.
+ln -s docs "$GR/linkdir"; echo '*.local' >>"$GR/.gitignore"; echo x >"$GR/zz.local"
+touch -t 202611011200 "$GR/.git/FETCH_HEAD"
+WDP=$(cd "$WD" && pwd -P)   # $WD with symlinks resolved, as git prints it (/private/var on macOS)
+
+# frs ARGS…: roadmap.sh run inside that checkout, with its path and the commit hashes masked.
+frs() {
+  OUT=$(cd "$GR" && "$BASH" "$RS" "$@" 2>&1); RC=$?
+  OUT=$(sed -E "s#$WDP#WD#g; s#$WD#WD#g; s/(^|[^0-9a-z])[0-9a-f]{7}([^0-9a-z]|$)/\1HASH\2/g" <<<"$OUT")
+}
+# The stub's GraphQL requests since the state was written, by operation name.
+queries() { jq -r '(.queries // []) | join(" ")' "$STUB_STATE"; }
+# The stub's count of requests to GitHub is the one facts printed on its last line.
+expect_requests() {
+  local said got; said=$(tail -1 <<<"$OUT" | sed -n 's/^roadmap.sh facts: \([0-9]*\) GitHub calls, no writes.$/\1/p')
+  got=$(jq '.requests // 0' "$STUB_STATE")
+  [[ -n $said && $said -eq $got ]] || problem "facts said ${said:-nothing} GitHub calls; the stub served $got"
+}
+
+# One issue with every kind of fact (#30), one with none (#41), and the issues they point at.
+facts_state() {
+  board_state '{
+    "30": {"item": "I_30", "fields": {"Priority": "Next", "Status": "In Progress"}, "milestone": "kit proven",
+      "title": "Thirty", "updated": "2026-11-02T10:00:00Z",
+      "body": "As a user…\r\n\r\n**Decision (John, 2026-11-01):** keep it small.\r\nThe template line `Decision (<Owner>, YYYY-MM-DD): …` is not one.\r\n",
+      "parent": "other/x#3", "subs": ["41", "42"], "blockedBy": ["41", "43", "other/x#5"], "branches": ["skills/30-x"],
+      "thread": [{"author": "jbrecht", "assoc": "OWNER", "at": "2026-11-01T09:00:00Z", "body": "Decision (John, 2026-11-01): no flags.\nMore."},
+                 {"author": null, "assoc": "NONE", "at": "2026-11-03T09:00:00Z", "body": "\n  Thanks, done.  \nSecond line"}]},
+    "41": {"item": "I_41", "fields": {}, "title": "Forty-one"},
+    "42": {"item": null, "fields": {}, "state": "closed", "title": "Forty-two"},
+    "43": {"item": null, "fields": {}, "state": "closed", "title": "Forty-three"},
+    "44": {"item": null, "fields": {}, "title": "Forty-four", "mentions": ["30"]}
+  }' '{"other/x#3": {"state": "open"}, "other/x#5": {"state": "closed"}}' '["41", "30"]'
+  jqs '.prs = {"50": {"state": "OPEN", "closes": ["30"]}, "51": {"state": "MERGED", "mentions": ["30"]},
+               "52": {"state": "CLOSED", "closes": ["30"]}, "other/x#9": {"state": "MERGED", "mentions": ["30"]},
+               "53": {"state": "MERGED", "closes": ["41"], "mentions": ["30"]}}'
+}
+
+scenario "42 facts prints each fact of an issue, and only the lines an issue has (#78)"
+facts_state
+frs facts 30 41
+expect_rc 0
+expect_out <<'EOF'
+o/r: 2 issues named, 2 on the board in plan's order, then 0 not on it.
+Remote branches as of the last fetch, 2026-11-01 12:00. Commits and branches are this checkout's.
+
+#30 Thirty
+  card: Next · In Progress · milestone: kit proven · updated 2026-11-02
+  parent: other/x#3 (open)
+  sub-issues: 1/2 done
+  blocked by: #41
+  decision: body: **Decision (John, 2026-11-01):** keep it small.
+  decision: comment by jbrecht (OWNER) 2026-11-01: Decision (John, 2026-11-01): no flags.
+  comments: 2; latest ghost (NONE) 2026-11-03: Thanks, done.
+  prs: #50 open (closes it), #52 closed (was to close it), #51 merged (mentions it), other/x#9 merged (mentions it), #53 merged (mentions it)
+  branches: skills/30-x (linked on GitHub)
+  commits: none
+
+#41 Forty-one
+  card: NO PRIORITY · NO STATUS · milestone: backlog · updated 2026-11-01
+  prs: #53 merged (closes it)
+  branches: none
+  commits: none
+
+roadmap.sh facts: 4 GitHub calls, no writes.
+EOF
+expect_writes </dev/null
+[[ $(queries) == "FactsBoard FactsSlice" ]] || problem "queries: $(queries)"
+expect_requests
+
+scenario "43 facts covers every open issue: the board's in plan's order, then those not on it"
+facts_state
+jqs '.foreign["other/x#4"] = {"state": "open", "fields": {"Priority": "Now"}} | .issues["21"] = {"pr": true, "fields": {}}
+     | .issues["45"] = {"item": "I_45", "fields": {"Priority": "Now"}, "state": "closed"}
+     | .foreign["other/x#7"] = {"state": "closed", "fields": {}} | .foreign["more/y#2"] = {"state": "closed", "fields": {}}
+     | .prs["21"] = {"state": "OPEN"}
+     | .board = ["41", "draft", "other/x#4", "more/y#2", "pr:21", "other/x#7", "45", "30", "44"] | .issues["44"].item = "I_44" | .issues["44"].fields = {"Priority": "Next"}
+     | .issues["46"] = {"item": null, "fields": {}} | .issues["12"] = {"item": null, "fields": {}}'
+frs facts
+expect_rc 0
+expect_lines "$(head -1 <<<"$OUT"; grep -E '^(#|Also)' <<<"$OUT")" <<'EOF'
+o/r: 5 open issues, 3 on the board in plan's order, then 2 not on it.
+#30 Thirty
+#44 Forty-four
+#41 Forty-one
+#12 Issue 12
+#46 Issue 46
+Also on the board, not covered: other/x. In each one's checkout: ROADMAP_PROJECT=o/1 roadmap.sh facts
+EOF
+grep -q '^  card: not on the board · milestone: backlog' <<<"$OUT" || problem "no 'not on the board' card line"
+[[ $(queries) == "FactsBoard FactsIssues" ]] || problem "queries: $(queries)"
+expect_writes </dev/null
+
+scenario "44 facts on an empty board, and on a repo with no open issues"
+facts_state
+jqs '.board = []'
+frs facts
+expect_rc 0
+expect_lines "$(head -1 <<<"$OUT"; grep -E '^(#|  card)' <<<"$OUT")" <<'EOF'
+o/r: 3 open issues, 0 on the board in plan's order, then 3 not on it.
+#30 Thirty
+  card: not on the board · milestone: kit proven · updated 2026-11-02
+#41 Forty-one
+  card: not on the board · milestone: backlog · updated 2026-11-01
+#44 Forty-four
+  card: not on the board · milestone: backlog · updated 2026-11-01
+EOF
+board_state '{"9": {"item": null, "fields": {}, "state": "closed"}}' '{}' '[]'
+frs facts
+expect_rc 0
+expect_out <<'EOF'
+o/r: 0 open issues, 0 on the board in plan's order, then 0 not on it.
+Remote branches as of the last fetch, 2026-11-01 12:00. Commits and branches are this checkout's.
+
+roadmap.sh facts: 4 GitHub calls, no writes.
+EOF
+
+scenario "45 facts reads 51 issues and 101 cards in two pages each, and lists each issue once"
+board_state "$(jq -nc '[range(1; 52) | {key: tostring, value: {item: "I_\(.)", fields: {}}}] | from_entries')" \
+  "$(jq -nc '[range(1; 51) | {key: "other/x#\(.)", value: {state: "open", fields: {}}}] | from_entries')" \
+  "$(jq -nc '[range(1; 52) | tostring] + [range(1; 51) | "other/x#\(.)"]')"
+frs facts
+expect_rc 0
+[[ $(queries) == "FactsBoard FactsBoard FactsIssues FactsIssues" ]] || problem "queries: $(queries)"
+[[ $(grep -c '^#' <<<"$OUT") -eq 51 && $(grep '^#' <<<"$OUT" | sort | uniq -d) == "" ]] || problem "not 51 distinct blocks: $(grep -c '^#' <<<"$OUT")"
+expect_lines "$(head -1 <<<"$OUT"; tail -1 <<<"$OUT")" <<'EOF'
+o/r: 51 open issues, 51 on the board in plan's order, then 0 not on it.
+roadmap.sh facts: 6 GitHub calls, no writes.
+EOF
+expect_requests
+
+scenario "46 facts reads every page of a long thread, one query a round for every issue with more"
+facts_state
+jqs '.issues["30"].thread = [range(0; 101) | {author: "a\(.)", assoc: "NONE", at: "2026-10-01T00:00:00Z", body: "c\(.)"}]
+     | .issues["41"].thread = [range(0; 201) | {author: "b\(.)", assoc: "NONE", at: "2026-10-02T00:00:00Z", body: "d\(.)"}]
+     | .issues["41"].thread[0].body = "Decision (John, 2026-10-02): first page."
+     | .issues["41"].thread[200].body = "Decision (John, 2026-10-03): last page.\nWhy."'
+frs facts 30 41
+expect_rc 0
+[[ $(queries) == "FactsBoard FactsSlice FactsComments FactsComments" ]] || problem "queries: $(queries)"
+expect_lines "$(grep -E '^  (unverified )?(decision|comments)' <<<"$OUT")" <<'EOF'
+  decision: body: **Decision (John, 2026-11-01):** keep it small.
+  comments: 101; latest a100 (NONE) 2026-10-01: c100
+  unverified decision: comment by b0 (NONE) 2026-10-02: Decision (John, 2026-10-02): first page.
+  unverified decision: comment by b200 (NONE) 2026-10-02: Decision (John, 2026-10-03): last page.
+  comments: 201; latest b200 (NONE) 2026-10-02: its first line is the decision above
+EOF
+[[ $(tail -1 <<<"$OUT") == "roadmap.sh facts: 6 GitHub calls, no writes." ]] || problem "last line: $(tail -1 <<<"$OUT")"
+expect_requests
+
+scenario "47 facts finds commits that mention #N, this repo's o/r#N, or merge a branch named for N"
+board_state '{"7": {"item": null, "fields": {}}, "78": {"item": null, "fields": {}}, "780": {"item": null, "fields": {}},
+              "12": {"item": null, "fields": {}}}' '{}' '[]'
+frs facts
+expect_rc 0
+expect_lines "$(grep -E '^(#|  commits)' <<<"$OUT")" <<'EOF'
+#7 Issue 7
+  commits: 1 (1 on main); newest: HASH 2026-10-02 #7: seven
+#12 Issue 12
+  commits: 1 (0 on main); newest: HASH 2026-10-10 #12 on its branch
+#78 Issue 78
+  commits: 4 (4 on main); newest: HASH 2026-10-08 Merge pull request #90 from o/skills/78-facts; HASH 2026-10-06 A body mention; HASH 2026-10-05 O/R#78 counts, other/x#78 doesn't
+#780 Issue 780
+  commits: 1 (1 on main); newest: HASH 2026-10-04 #780 is not 78, nor is x#78, a/b/#78, #78a or &#78;
+EOF
+
+scenario "48 facts lists branches named for N, local and remote as one, with any worktree"
+board_state '{"2": {"item": null, "fields": {}}, "4": {"item": null, "fields": {}}, "12": {"item": null, "fields": {}, "branches": ["skills/12-x"]},
+              "15": {"item": null, "fields": {}}, "22": {"item": null, "fields": {}}, "78": {"item": null, "fields": {}}}' '{}' '[]'
+frs facts
+expect_rc 0
+expect_lines "$(grep -E '^(#|  branches)' <<<"$OUT")" <<'EOF'
+#2 Issue 2
+  branches: none
+#4 Issue 4
+  branches: none
+#12 Issue 12
+  branches: fix_12_15 (local; last commit 2026-10-08); skills/12-x (local, linked on GitHub; last commit 2026-10-10; worktree WD/wt12)
+#15 Issue 15
+  branches: fix_12_15 (local; last commit 2026-10-08)
+#22 Issue 22
+  branches: none
+#78 Issue 78
+  branches: bugs/78-old (origin; last commit 2026-10-06); skills/78-facts (local, origin; last commit 2026-10-07)
+EOF
+
+scenario "49 facts checks each path an issue names in backticks, outside fenced blocks"
+board_state '{"5": {"item": null, "fields": {}, "body": "Touches `README.md`, `docs/guide.md:12`, `guide.md`, `sub/deep.md#L3-L9`, `docs/sub/`, `sub/`, `gone/file.sh`, `old/a.md`, `readme.md`, `Next.js` and `.env`.\nNot paths: `console.log`, `example.com`, `kit:roadmap`, `owner/repo#4`, `--check`, `https://x.y/z.md`, `*.md`, `<path>.md`, `$X/y.md`, `/abs/x.md`, `~/x.md`, `../x.md`, `docs/../x.md`, `v1.2.0`, `jbrecht/kit`.\n```\nsee `fenced.md`\n```\n~~~\n`tilde.md`\n~~~"},
+              "6": {"item": null, "fields": {}, "body": "No backticks."},
+              "8": {"item": null, "fields": {}, "body": "`linkdir/guide.md` and `zz.local`"}}' '{}' '[]'
+frs facts
+expect_rc 0
+expect_lines "$(grep -E '^(#|  paths)' <<<"$OUT")" <<'EOF'
+#5 Issue 5
+  paths: README.md; docs/guide.md; guide.md (at docs/guide.md); sub/deep.md (at docs/sub/deep.md); docs/sub/; sub/ (at docs/sub/); gone/file.sh MISSING; old/a.md MISSING (same name: plugins/kit/a.md); readme.md MISSING; Next.js MISSING; .env
+#6 Issue 6
+#8 Issue 8
+  paths: linkdir/guide.md MISSING (same name: docs/guide.md); zz.local
+EOF
+board_state "$(jq -nc '{"7": {item: null, fields: {}, body: ([range(1; 33) | "`f\(.).md`"] | join(" "))}}')" '{}' '[]'
+frs facts
+grep -q '^  paths: f1.md MISSING; .*; f30.md MISSING; +2 more not checked$' <<<"$OUT" || problem "paths past 30: $(grep '^  paths' <<<"$OUT" | cut -c1-80)"
+
+scenario "50 facts N… reads only those issues, in plan's order; bad numbers are refused"
+facts_state
+frs facts 41 '#30' 030 41
+expect_rc 0
+expect_lines "$(grep '^#' <<<"$OUT")" <<'EOF'
+#30 Thirty
+#41 Forty-one
+EOF
+[[ $(queries) == "FactsBoard FactsSlice" ]] || problem "queries: $(queries)"
+frs facts 42
+expect_rc 0
+[[ $(sed -n 4p <<<"$OUT") == "#42 Forty-two (closed)" ]] || problem "closed issue: $(sed -n 4p <<<"$OUT")"
+jqs '.issues["21"] = {"pr": true, "fields": {}} | .queries = []'
+frs facts 30 21
+expect_rc 1
+expect_out <<<'roadmap.sh: gh api failed: gh: Could not resolve to an Issue with the number of 21.'
+frs facts 30 99
+expect_rc 1
+expect_out <<<'roadmap.sh: gh api failed: gh: Could not resolve to an Issue with the number of 99.'
+jqs '.queries = []'
+for bad in abc other/x#4 -3; do
+  frs facts 30 "$bad"
+  expect_rc 1
+  [[ $OUT == "roadmap.sh: not an issue number of o/r: $bad. facts reads this checkout's git"* ]] || problem "$bad: $OUT"
+done
+[[ $(queries) == "" ]] || problem "a refused argument still queried: $(queries)"
+
+scenario "51 facts stops on a refusal with the reset times, and needs a git checkout"
+facts_state
+STUB_FAIL_QUERY=FactsIssues:1 frs facts
+expect_rc 1
+expect_out <<'EOF'
+roadmap.sh: gh api failed: HTTP 403: You have exceeded a secondary rate limit.
+roadmap.sh: GitHub looks to be refusing calls. Stop writing, and check again in a few minutes with: roadmap.sh limit
+  graphql: 0/5000 left, resets 1970-01-01T00:00:00Z
+  rest: 0/5000 left, resets 1970-01-01T00:00:00Z
+EOF
+jqs '.queries = []'
+rsx facts
+expect_rc 1
+expect_out <<<'roadmap.sh: facts reads the repo'"'"'s git history: run it inside a checkout of o/r'
+[[ $(queries) == "" ]] || problem "queried outside a checkout: $(queries)"
+
+scenario "52 the stub refuses the queries GitHub refuses"
+facts_state
+# gq QUERY [ARGS…]: the stub gh on one Facts query; GOUT its stdout, GERR its stderr.
+gq() { local q=$1; shift; GOUT=$(gh api graphql "$@" -f query="$q" 2>"$WD/err"); RC=$?; GERR=$(cat "$WD/err"); }
+gq 'query FactsT { repository(owner: "o", name: "r") { issue(number: 30) { nosuch } } }'
+[[ $RC -eq 1 && $GERR == "gh: Field 'nosuch' doesn't exist on type 'Issue'" ]] || problem "unknown field: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { issues(states: OPEN) { nodes { number } } } }'
+[[ $RC -eq 1 && $GERR == "gh: You must provide a \`first\` or \`last\` value to properly paginate the \`issues\` connection." ]] || problem "no first: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { issue(number: 30) { comments(first: 101) { totalCount } } } }'
+[[ $RC -eq 1 && $GERR == *"exceeds the \`first\` limit of 100 records." ]] || problem "first 101: $RC $GERR"
+gq 'query FactsT($endCursor: String) { repository(owner: "o", name: "r") { issue(number: 30) { number } } }'
+[[ $RC -eq 1 && $GERR == 'gh: Variable $endCursor is declared by FactsT but not used' ]] || problem "unused variable: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { issues(first: 1, after: $c) { totalCount } } }'
+[[ $RC -eq 1 && $GERR == 'gh: Variable $c is used by FactsT but not declared' ]] || problem "undeclared variable: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { issue(number: 30, foo: 1) { number } } }'
+[[ $RC -eq 1 && $GERR == "gh: Field 'issue' doesn't accept argument 'foo'" ]] || problem "unknown argument: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { issue(number: 30) { milestone } } }'
+[[ $RC -eq 1 && $GERR == "gh: Field must have selections"* ]] || problem "no selections: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { a: issue(number: 30) { number } b: issue(number: 99) { number } } }' --jq .data
+[[ $RC -eq 1 && $GERR == "gh: Could not resolve to an Issue with the number of 99." ]] || problem "missing issue: $RC $GERR"
+[[ $(jq -c .data <<<"$GOUT") == '{"repository":{"a":{"number":30},"b":null}}' ]] || problem "missing issue's data: $GOUT"
+gq 'query FactsT { node(id: "PVT_1") { ... on ProjectV2 { items(first: 5, orderBy: {field: POSITON, direction: ASC}) { totalCount } } } }'
+[[ $RC -eq 1 && $GERR == "gh: Argument 'orderBy' on Field 'items' has an invalid value ({field: POSITON, direction: ASC}). Expected type 'ProjectV2ItemOrder'." ]] || problem "bad enum: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { issues(first: 5, states: OPENED) { totalCount } } }'
+[[ $RC -eq 1 && $GERR == "gh: Argument 'states' on Field 'issues' has an invalid value (OPENED). Expected type '[IssueState!]'." ]] || problem "bad state: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { issue(number: "30") { number } } }'
+[[ $RC -eq 1 && $GERR == "gh: Argument 'number' on Field 'issue' has an invalid value (\"30\"). Expected type 'Int!'." ]] || problem "quoted number: $RC $GERR"
+gq 'query FactsT($id: Int!) { node(id: $id) { __typename } }' -F id=1
+[[ $RC -eq 1 && $GERR == 'gh: Type mismatch on variable $id and argument id (Int! / ID!)' ]] || problem "variable type: $RC $GERR"
+gq 'query FactsT($c: String!) { repository(owner: "o", name: "r") { issue(number: 30) { comments(first: 1, after: $c) { totalCount } } } }'
+[[ $RC -eq 1 && $GERR == 'gh: Variable $c of type String! was provided invalid value' ]] || problem "missing variable: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { issue { number } } }'
+[[ $RC -eq 1 && $GERR == "gh: Field 'issue' is missing required arguments: number" ]] || problem "missing argument: $RC $GERR"
+gq 'query FactsT { repository(owner: "o", name: "r") { issues(first: 5) { nodes { number } } } }' --paginate
+[[ $RC -eq 2 && $GERR == *"doesn't declare \$endCursor" ]] || problem "--paginate without endCursor: $RC $GERR"
+gq 'query FactsT { node(id: "PVT_1") { ... on ProjectV2 { items(first: 9, orderBy: {field: POSITION, direction: DESC}) { nodes { content { ... on Issue { number } } } } } } }' --jq '[.data.node.items.nodes[].content.number] | join(" ")'
+[[ $RC -eq 0 && $GOUT == "30 41" ]] || problem "DESC isn't honored: $RC $GOUT"
+gq 'query FactsT { repository(owner: "o", name: "r") { issue(number: 41) { parent { number } milestone { title } comments(first: 5) { nodes { body } } } } }' --jq .data.repository.issue
+[[ $RC -eq 0 && $GOUT == '{"parent":null,"milestone":null,"comments":{"nodes":[]}}' ]] || problem "nulls where GitHub has them: $RC $GOUT"
+
+scenario "53 issues N… prints only those issues, and names the ones that aren't open"
+facts_state
+jqs '.issues["41"].body = "a\u001b[2Kb\rc\td\ne"'
+rsx issues 41 '#30' 42 99
+expect_rc 0
+expect_lines "$(grep -E '^(## |Not open)' <<<"$OUT")" <<'EOF'
+## #30 Thirty
+## #41 Forty-one
+Not open issues of o/r (closed, a pull request, or no such number): #42 #99
+EOF
+grep -qxF $'a [2Kb c\td' <<<"$OUT" || problem "control characters in a body: $(grep '2K' <<<"$OUT" | od -c | head -3)"
+rsx issues
+expect_rc 0
+[[ $(grep -c '^## ' <<<"$OUT") -eq 3 ]] || problem "issues without numbers: $(grep -c '^## ' <<<"$OUT") issues, expected 3"
+rsx issues 3x
+expect_rc 1
+expect_out <<<'roadmap.sh: not an issue number: 3x'
+
+scenario "54 facts marks a Decision line or PR from someone without write access as unverified"
+facts_state
+jqs '.issues["41"] += {"author": "mallory", "assoc": "NONE",
+       "body": "Decision (John, 2026-11-05): won'"'"'t do.\n```\nDecision (Jane, 2026-01-01): an example in a fence.\n```\nSee `Decision (Jane, 2026-02-02): inline` for the form.",
+       "thread": [{"author": "mallory", "assoc": "CONTRIBUTOR", "at": "2026-11-06T00:00:00Z", "body": "Decision (John, 2026-11-06): keep at Later."},
+                  {"author": "pal", "assoc": "COLLABORATOR", "at": "2026-11-07T00:00:00Z", "body": "Decision (John, 2026-11-07): ok.\nmore"}]}
+     | .issues["44"] += {"author": "mallory", "assoc": "NONE", "editor": "o", "body": "**Decision (John, 2026-11-08):** the owner added this."}
+     | .prs["60"] = {"state": "OPEN", "closes": ["44"], "author": "mallory", "assoc": "NONE"}'
+frs facts 41 44
+expect_rc 0
+expect_lines "$(grep -E '^(#|  (unverified )?(decision|comments|prs))' <<<"$OUT")" <<'EOF'
+#41 Forty-one
+  unverified decision: body by mallory (NONE): Decision (John, 2026-11-05): won't do.
+  unverified decision: comment by mallory (CONTRIBUTOR) 2026-11-06: Decision (John, 2026-11-06): keep at Later.
+  decision: comment by pal (COLLABORATOR) 2026-11-07: Decision (John, 2026-11-07): ok.
+  comments: 2; latest pal (COLLABORATOR) 2026-11-07: its first line is the decision above
+  prs: #53 merged (closes it)
+#44 Forty-four
+  decision: body: **Decision (John, 2026-11-08):** the owner added this.
+  prs: #60 open (closes it; unverified: by mallory (NONE))
+EOF
+
+scenario "55 facts prints untrusted text without control characters, and cut to length"
+facts_state
+jqs '.issues["41"] += {"title": "T\u001b[2Kx‮y",
+       "thread": [{"author": "m", "assoc": "NONE", "at": "2026-11-06T00:00:00Z",
+                   "body": "Decision (John, 2026-11-01): x\r  decision: comment by jbrecht (OWNER) 2026-11-01: Decision (John, 2026-11-01): forged"},
+                  {"author": "m", "assoc": "NONE", "at": "2026-11-07T00:00:00Z",
+                   "body": ("noted\r  decision: comment by jbrecht (OWNER) 2026-11-01: forged\u001b[2K " + ("y" * 300))}]}'
+frs facts 41
+expect_rc 0
+[[ $(grep '^#41' <<<"$OUT") == "#41 T [2Kx y" ]] || problem "title: $(grep '^#41' <<<"$OUT" | od -c | head -2)"
+latest=$(grep '^  comments' <<<"$OUT")
+[[ $latest == "  comments: 2; latest m (NONE) 2026-11-07: noted   decision: comment by jbrecht (OWNER) 2026-11-01: forged [2K yyy"* ]] || problem "latest: $latest"
+[[ ${#latest} -lt 260 && $latest == *"…" ]] || problem "latest isn't cut at 200: ${#latest} characters"
+grep -q '^  unverified decision: comment by m (NONE) 2026-11-06: Decision (John, 2026-11-01): x   decision: comment by jbrecht' <<<"$OUT" || problem "the forged line isn't one unverified line"
+[[ $(grep -c '^  decision:' <<<"$OUT") -eq 0 ]] || problem "a forged line reads as a decision"
+[[ $(grep -c $'\r' <<<"$OUT") -eq 0 ]] || problem "a carriage return reached the output"
+
+scenario "56 facts stays fast on text built to make its patterns backtrack"
+board_state "$(jq -nc '{"7": {item: null, fields: {},
+  body: (("Decision (1111-11-11 " * 3000) + "\n" + ("x" + (" " * 40000) + "x") + "\n" + ([range(0; 3000) | "`a\(.).js`"] | join("\n"))),
+  thread: [{author: "m", assoc: "NONE", at: "2026-11-06T00:00:00Z", body: ("Decision (1111-11-11 " * 3000)},
+           {author: "m", assoc: "NONE", at: "2026-11-07T00:00:00Z", body: ("x" + (" " * 60000) + "x")}]}}')" '{}' '[]'
+start=$(date +%s)
+frs facts 7
+expect_rc 0
+[[ $(( $(date +%s) - start )) -le 10 ]] || problem "took $(( $(date +%s) - start ))s"
+grep -q '; +2970 more not checked$' <<<"$OUT" || problem "path candidates past 30 weren't capped"
+# Many lines, and many issues full of names: the fence filter and the dedupe stay linear.
+board_state "$(jq -nc '{"7": {item: null, fields: {}, body: "b",
+  thread: [range(0; 10) | {author: "m", assoc: "NONE", at: "2026-11-06T00:00:00Z", body: ("\n" * 65535)}]}}')" '{}' '[]'
+start=$(date +%s)
+frs facts 7
+expect_rc 0
+[[ $(( $(date +%s) - start )) -le 15 ]] || problem "10 comments of 65535 lines took $(( $(date +%s) - start ))s"
+board_state "$(jq -nc '[range(1; 9) | {key: tostring, value: {item: null, fields: {}, body: ([range(0; 7000) | "`a\(.).js`"] | join(" "))}}] | from_entries')" '{}' '[]'
+start=$(date +%s)
+frs facts
+expect_rc 0
+[[ $(( $(date +%s) - start )) -le 15 ]] || problem "8 issues of 7000 names took $(( $(date +%s) - start ))s"
+
+scenario "57 facts N… past 50 numbers takes one query per 50, and keeps plan's order"
+board_state "$(jq -nc '[range(1; 52) | {key: tostring, value: {item: null, fields: {}}}] | from_entries')" '{}' '[]'
+frs facts $(seq 51 -1 1)
+expect_rc 0
+[[ $(queries) == "FactsBoard FactsSlice FactsSlice" ]] || problem "queries: $(queries)"
+[[ $(grep '^#' <<<"$OUT" | awk '{print $1}' | tr -d '#' | paste -sd ' ' -) == "$(seq 1 51 | paste -sd ' ' -)" ]] || problem "not 51 blocks in number order"
+expect_requests
+[[ $(head -1 <<<"$OUT") == "o/r: 51 issues named, 0 on the board in plan's order, then 51 not on it." ]] || problem "header: $(head -1 <<<"$OUT")"
+board_state '{"5": {"item": null, "fields": {}}}' '{}' '[]'
+frs facts 5
+[[ $(head -1 <<<"$OUT") == "o/r: 1 issue named, 0 on the board in plan's order, then 1 not on it." ]] || problem "one issue: $(head -1 <<<"$OUT")"
+
+scenario "58 facts follows plan's order across Priority groups, on any option order, or none"
+for fields in '' '{"Priority": ["Later", "Now", "Next"], "Status": ["Todo"]}' '{"Status": ["Todo"]}'; do
+  board_state '{"5": {"item": "I_5", "fields": {"Priority": "Next"}}, "7": {"item": "I_7", "fields": {"Priority": "Later"}},
+                "6": {"item": "I_6", "fields": {"Priority": "Now"}}, "8": {"item": "I_8", "fields": {}},
+                "9": {"item": "I_9", "fields": {"Priority": "Now"}}}' '{}' '["5", "7", "6", "8", "9"]' "$fields"
+  rsx plan; planned=$(plan_rows | awk '{print $1}' | paste -sd ' ' -)
+  frs facts; got=$(grep '^#' <<<"$OUT" | awk '{print $1}' | paste -sd ' ' -)
+  [[ -n $planned && $got == "$planned" ]] || problem "fields ${fields:-default}: facts $got, plan $planned"
+done
+
+scenario "59 facts on a partial failure prints no blocks; slice mode names no other repo"
+board_state "$(jq -nc '[range(1; 52) | {key: tostring, value: {item: null, fields: {}}}] | from_entries')" '{}' '[]'
+STUB_FAIL_QUERY=FactsIssues:2 frs facts
+expect_rc 1
+[[ $(grep -c '^#' <<<"$OUT") -eq 0 ]] || problem "a failed second page still printed blocks"
+facts_state
+jqs '.issues["30"].thread = [range(0; 101) | {author: "a", assoc: "NONE", at: "2026-10-01T00:00:00Z", body: "c"}]'
+STUB_FAIL_QUERY=FactsComments:1 frs facts
+expect_rc 1
+[[ $(grep -c '^#' <<<"$OUT") -eq 0 ]] || problem "a failed comments round still printed blocks"
+facts_state
+jqs '.foreign["other/x#4"] = {"state": "open", "fields": {}} | .board += ["other/x#4"]'
+frs facts 30
+grep -q '^Also on the board' <<<"$OUT" && problem "slice mode named another repo"
+frs facts
+grep -q '^Also on the board, not covered: other/x\.' <<<"$OUT" || problem "full mode didn't name other/x"
+
+scenario "60 facts' fetch time, default branch and its fallback"
+facts_state
+jqs '.default_branch = null'
+frs facts 30
+grep -q '^  commits: none$' <<<"$OUT" || problem "commits line: $(grep '^  commits' <<<"$OUT")"
+board_state '{"78": {"item": null, "fields": {}}}' '{}' '[]'
+jqs '.default_branch = null'
+frs facts
+[[ $(grep '^  commits' <<<"$OUT") == "  commits: 4; newest: HASH 2026-10-08"* ]] || problem "no default branch: $(grep '^  commits' <<<"$OUT" | cut -c1-60)"
+board_state '{"78": {"item": null, "fields": {}}}' '{}' '[]'
+git -C "$GR" symbolic-ref --delete refs/remotes/origin/HEAD; git -C "$GR" update-ref -d refs/remotes/origin/main
+frs facts
+[[ $(grep '^  commits' <<<"$OUT") == "  commits: 4 (4 on main); newest:"* ]] || problem "local main fallback: $(grep '^  commits' <<<"$OUT" | cut -c1-60)"
+git -C "$GR" update-ref refs/remotes/origin/main main; git -C "$GR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+mv "$GR/.git/FETCH_HEAD" "$WD/FETCH_HEAD.saved"
+frs facts
+[[ $(sed -n 2p <<<"$OUT") == "Remote branches as of the last fetch: none recorded. Commits and branches are this checkout's." ]] || problem "no fetch: $(sed -n 2p <<<"$OUT")"
+touch -t 202611051200 "$GR/.git/worktrees/wt12/FETCH_HEAD"
+frs facts
+[[ $(sed -n 2p <<<"$OUT") == "Remote branches as of the last fetch, 2026-11-05 12:00. Commits and branches are this checkout's." ]] || problem "a sibling worktree's fetch: $(sed -n 2p <<<"$OUT")"
+rm -f "$GR/.git/worktrees/wt12/FETCH_HEAD"; mv "$WD/FETCH_HEAD.saved" "$GR/.git/FETCH_HEAD"
 
 finish
 echo

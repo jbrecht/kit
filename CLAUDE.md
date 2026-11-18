@@ -17,7 +17,7 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 
 ## Tests
 
-- `tests/roadmap/run.sh` runs scenarios for `roadmap.sh apply`, `plan`, `claim` and `set` offline against a stub `gh` (`tests/roadmap/stub/gh`), and exits non-zero if any fails. A change to `roadmap.sh` runs it under `/bin/bash`, macOS's bash 3.2, and adds a scenario for what it changes. The `Roadmap script` check (`.github/workflows/roadmap.yml`) runs it on macOS and Linux for a PR that touches either.
+- `tests/roadmap/run.sh` runs scenarios for `roadmap.sh apply`, `plan`, `claim`, `set`, `facts` and `issues` offline against a stub `gh` (`tests/roadmap/stub/gh`, whose GraphQL executor `stub/gql.py` refuses the queries GitHub refuses), and exits non-zero if any fails. A change to `roadmap.sh` runs it under `/bin/bash`, macOS's bash 3.2, and adds a scenario for what it changes. The `Roadmap script` check (`.github/workflows/roadmap.yml`) runs it on macOS and Linux for a PR that touches either.
 - Tests live outside `plugins/kit/`: everything in there ships to every repo that uses kit.
 
 ## Writing cores
