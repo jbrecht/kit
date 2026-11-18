@@ -14,25 +14,33 @@ Most changes need one reviewer or none. Each extra reviewer and each extra round
 --- end of repo extension ---
 
 A repo's extension may have two headings:
-- `## Routing table`: which specialists to add when the diff touches certain paths or topics.
+- `## Routing table`: which specialists to add when a change touches certain paths or topics. It replaces kit's default table below; it doesn't add to it.
 - `## Tier changes`: changes to the tiers in step 1.
 
-On which reviewers a change gets, the extension wins. If nothing appears between the markers, the repo has no routing table, and every change that needs review gets code-reviewer alone.
+On which reviewers a change gets, the extension wins. A repo whose extension has no `## Routing table`, or that has no extension, uses kit's default table:
+
+| The change touches… | Add |
+|---|---|
+| what users see | designer |
+| authentication, access control, payments, untrusted input, secrets, or what a destructive operation may target | security-reviewer |
+| one user acting on, asserting about or exposing another | trust-safety-reviewer |
+
+"The routing table" below means the repo's, or this one without it. The same table picks the reviewers for a diff (step 1) and for a plan before code exists (`kit:do-issue` step 2).
 
 ## 1. Classify the change
 
 Classify the actual diff against the base branch, not the plan. If a plan named reviewers (a product-manager plan does), check them against the diff.
 - **Trivial** (docs, comments, formatting, test-only): no reviewer. A change that renames or removes a name used outside its own file (an export, a file or path, a flag or command, a setting, a label), or changes behavior, is never Trivial, however mechanical: that's when docs go stale.
-- **Risky**: the diff matches a row of the routing table. Without a table, risky means it touches authentication or authorization, payments, migrations, a new endpoint, deleting or exposing data, or is wide-touching or hard to reverse. Reviewers: code-reviewer plus the specialists the matching rows name.
+- **Risky**: the diff matches a row of the routing table. With kit's default table, it's also risky when it touches migrations, a new endpoint, or deleting or exposing data, or is wide-touching or hard to reverse, though no row adds a specialist for those. Reviewers: code-reviewer plus the specialists the matching rows name.
 - **Ordinary**: everything else. Reviewer: code-reviewer only.
 
 When unsure between two tiers, take the higher one for anything security-sensitive or hard to reverse, and the lower one otherwise.
 
 ## 2. Recommend in one line, then ask
 
-Give the tier, the reviewers and why, for example "Ordinary change: code-reviewer only" or "Touches invites: code-reviewer, security-reviewer, trust-safety-reviewer". Then ask the person you're working for, and start nothing until they answer. They may take fewer, more or none; what they choose is what this change requires. A trivial change still gets the question ("Trivial: no reviewer; I'll check the docs in the main thread. Want one anyway?").
+Give the tier, the reviewers and why, for example "Ordinary change: code-reviewer only" or "Touches invites: code-reviewer, security-reviewer, trust-safety-reviewer". Then ask the person you're working for, and start nothing until they answer. They may take fewer, more or none; what they choose is what this change requires. A trivial change still gets the question ("Trivial: no reviewer; I'll check the docs in the main thread. Want one anyway?"), unless a standing approval covers it.
 
-If the person has already named the reviewers, or said to run your recommendations without asking for a batch of work, that's their answer: say the recommendation and go on.
+A standing approval is that answer given in advance. The person has named the reviewers, approved a recommendation before the diff existed (`kit:do-issue` asks at plan time), or said to run your recommendations without asking. It holds only for the work they gave it for: this change or issue, or the batch they named. It covers re-running those reviewers on fixes for their findings (step 4) only when the person said so, as `kit:do-issue`'s question asks. Under it, say the recommendation and go on. If they approved a recommendation and the diff now classifies differently (another tier, or a reviewer added or dropped), ask again. It never answers a decision a reviewer puts to them (step 6).
 
 **Check the docs when code-reviewer won't run.** code-reviewer checks the docs a change affects. Once the person has answered, if code-reviewer isn't among the reviewers that will run, whatever the tier or the reason, check the docs yourself in the main thread, without starting a reviewer:
 - Look in the places code-reviewer's extension lists under *Docs* (`.claude/kit/agents/code-reviewer.md`). Without that heading, look in the README, `CLAUDE.md`, any `docs/` folder, any help or in-app copy, and any docs that extension names under another heading.
@@ -54,7 +62,7 @@ Use `kit:<name>` for a reviewer kit has. A repo that still has its own copy in `
 
 ## 4. Offer to re-run only the reviewer whose finding you acted on
 
-A sign-off covers only the diff it saw. After changing code for a finding, recommend re-running the reviewer that raised it on the new commit: say which reviewer and which finding, and ask, as in step 2. Don't re-run reviewers whose findings you didn't touch.
+A sign-off covers only the diff it saw. After changing code for a finding, recommend re-running the reviewer that raised it on the new commit: say which reviewer and which finding, and ask, as in step 2, unless a standing approval covers the re-run: then say so and run it. Don't re-run reviewers whose findings you didn't touch.
 
 ## 5. Cap the rounds
 

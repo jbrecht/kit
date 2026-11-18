@@ -29,7 +29,7 @@ The extension may fill in these headings:
 - the goal and acceptance criteria, restated and checked against the code: already done, partly done or overtaken;
 - whether it's still worth doing; if it might be won't-fix, say why and stop for the person you're working for;
 - the scope: what's in, what's out, and any split into smaller issues;
-- the reviewers `kit:review`'s routing would pick for the change it implies;
+- the reviewers you expect for the plan and for the diff it implies, by `kit:review`'s routing table and tiers (load it with `Skill` and apply them; don't follow its other steps), and which of them read plans;
 - the open questions only the person can answer.
 
 Keep the plan in your reply. It goes on the issue only if it changes the issue's goal.
