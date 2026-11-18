@@ -34,7 +34,7 @@ The moment you're handed it, before planning, mark it taken so nobody else start
 
 `kit:product-manager` reads the issue and the code and drafts a plan, naming the reviewers it expects. It also checks the issue is still right: if it looks wrong, already solved or superseded, pause and ask before writing code. The extension's planning section says which issues get a harder look. Keep the plan as a local working doc; post it to the issue only if planning substantively changes the issue's goal or nature.
 
-With several issues, ask `kit:product-manager` for one plan with a section per issue, each checked on its own, plus the order they go in and any work they share. Ask it also whether each issue belongs in the batch: one doesn't when it's in an unrelated area, or bigger or riskier than the rest, so it would hold them up in review or at the gate. Put any misfit to the person before writing code; they decide whether it stays.
+With several issues, ask `kit:product-manager` for one plan with a section per issue, each checked on its own, plus the order they go in and any work they share. Ask it also whether each issue belongs in the batch: one doesn't when it's in an unrelated area, or bigger or riskier than the rest, so it would hold them up in review or at the gate. A bug bash (`kit:bug-bash`) batches quick fixes across areas on purpose, so there only size or risk makes one a misfit. Put any misfit to the person before writing code; they decide whether it stays.
 
 ## 2. Review the plan before code
 
