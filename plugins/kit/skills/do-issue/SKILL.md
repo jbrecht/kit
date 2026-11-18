@@ -14,7 +14,7 @@ These steps are the strong default for taking an issue to a reviewed PR: a playb
 !`cat "${CLAUDE_PROJECT_DIR}/.claude/kit/skills/do-issue.md" 2>/dev/null || true`
 --- end of repo extension ---
 
-A repo's extension may have six headings: `## Planning` (which issues get a harder validity check, and any cap on how many go in one batch), `## Pre-code review` (which reviewers read the plan, and when), `## Implementing` (skills to load while writing the code), `## Ship gate` (what runs instead of, or beside, `kit:release-engineer`), `## Pull request` (the branch PRs target when it isn't the default, labels, CI facts, how to mark a PR that opens early) and `## Filing` (a cap on new issues per PR).
+A repo's extension may have six headings: `## Planning` (which issues get a harder validity check, and any cap on how many go in one batch), `## Pre-code review` (which reviewers read the plan, and when, in place of `kit:review`'s routing table or beside it; step 2), `## Implementing` (skills to load while writing the code), `## Ship gate` (what runs instead of, or beside, `kit:release-engineer`), `## Pull request` (the branch PRs target when it isn't the default, labels, CI facts, how to mark a PR that opens early) and `## Filing` (a cap on new issues per PR).
 
 On the repo's gates the extension wins. It can't remove the stop for approval or move the PR earlier; only the person can relax those (step 6).
 
@@ -36,16 +36,19 @@ The moment you're handed it, before planning, mark it taken so nobody else start
 
 With several issues, ask `kit:product-manager` for one plan with a section per issue, each checked on its own, plus the order they go in and any work they share. Ask it also whether each issue belongs in the batch: one doesn't when it's in an unrelated area, or bigger or riskier than the rest, so it would hold them up in review or at the gate. A bug bash (`kit:bug-bash`) batches quick fixes across areas on purpose, so there only size or risk makes one a misfit. Put any misfit to the person before writing code; they decide whether it stays.
 
+**Ask about reviewers once, here.** Check the plan's reviewers against step 2's rule and `kit:review`'s routing table and tiers, loading `kit:review` as step 2 says, then ask the person one question before any reviewer starts. Name the reviewers step 2 will run on the plan, those `kit:review` expects on the diff (step 4), and each you'd skip and why, for example: "Plan: designer. Diff, Risky: code-reviewer, designer, qa-engineer (it reviews only diffs, so not on the plan). Run them, and their re-runs on fixes for their findings, without asking?" With several issues, ask once for the batch. Start nothing until they answer. They may take fewer, more or none ("none" runs no reviewer). A bare "no", "ask me" or an unclear answer approves nothing in advance: ask which plan reviewers to run before step 2 starts any, and ask again at step 4. Any other answer is the standing approval (`kit:review` step 2) that steps 2 and 4 go by. It never answers a decision a reviewer puts to them: that always waits for their answer. Ask at every depth: a depth that drops the plan asks in the main thread, right after step 0's claim, naming the reviewers the issue implies.
+
 ## 2. Review the plan before code
 
-Run the reviewers whose lens applies, on the plan, before any code exists, and fold their concerns into it. Design and security problems are cheap to fix up front and expensive after, and consent and visibility rules are the hardest to retrofit once the schema and flows exist. By default:
-- designer when the change alters what users see;
-- security-reviewer when it touches auth, access control, payments, untrusted input, secrets, or what a destructive operation may target;
-- trust-safety-reviewer when one user acts on, asserts about or exposes another.
+Run the reviewers whose lens applies, on the plan, before any code exists, and fold their concerns into it. Design and security problems are cheap to fix up front and expensive after, and consent and visibility rules are the hardest to retrofit once the schema and flows exist.
 
-Use kit's reviewer or the repo's own copy, by `kit:review`'s rule. The extension's pre-code section gives the repo's own triggers. Skip it on plumbing. Tell each reviewer it's reading a plan, not a diff.
+`kit:review`'s routing table picks them, the same table that picks the diff's: the repo's `## Routing table`, or kit's default table without one. Load `kit:review` with `Skill` if it isn't in your context yet, for its table and tiers: you apply them now, and its steps run at step 4. Match each row against what the plan will change, its files and its behavior. Of the reviewers the matching rows name, run only those that read plans: a reviewer does when the description of the copy that would run says it reviews a plan before code exists. The extension's pre-code section, when it names reviewers, replaces the table for plans: run the ones it names, on its triggers, whatever their descriptions say. When it says it adds to the routing table, run its reviewers as well as the table's.
 
-Name, in one line, each reviewer that these defaults or the extension call for and that you're skipping, and why, including when the depth you chose skips this step entirely. The person can then overrule it, as with `kit:review`'s recommendation. A silent skip reads as a review that ran.
+Use kit's reviewer or the repo's own copy, by `kit:review`'s rule. Skip this step on plumbing. Tell each reviewer it's reading a plan, not a diff.
+
+Name, in one line, each reviewer that the routing table or the extension calls for and that you're skipping, and why (it reviews only diffs, so step 4 brings it back; the plan is plumbing), including when the depth you chose skips this step entirely. The person can then overrule it, as with `kit:review`'s recommendation. A silent skip reads as a review that ran.
+
+When step 1's answer approved them, run them without asking again: that question carried the skip line, so any overrule came with the answer. If folding in a reviewer's concerns changes the plan enough to call for a plan reviewer the person didn't approve, ask about that one before it starts.
 
 ## 3. Implement
 
@@ -57,7 +60,7 @@ With several issues, give each issue's fix its own commit or run of commits, and
 
 ## 4. Review
 
-Load `kit:review` on the diff, the whole batch's when there are several issues: one recommendation, not one per issue. Give the person its recommendation, which reviewers and why, in one line, and wait: the person decides which run. Then follow `kit:review` for the rest: scope each reviewer to the diff against `origin/<base>`, run qa-engineer's doubted mutations after the round, ask before re-running the one whose finding you acted on, cap the rounds, sort each finding into fix, file or drop, and put each decision a reviewer raises to the person and wait for their answer.
+Load `kit:review` on the diff, the whole batch's when there are several issues: one recommendation, not one per issue. Give the person its recommendation, which reviewers and why, in one line. If it classifies the diff as step 1's question expected (the same tier and reviewers), their answer there stands: run what they chose, say so, and go on. Compare with what the question expected, not with what they chose, so a person who dropped a reviewer isn't asked again for the same diff. If it classifies differently, or their answer approved nothing in advance, ask now and wait: the person decides which run. Then follow `kit:review` for the rest: scope each reviewer to the diff against `origin/<base>`, run qa-engineer's doubted mutations after the round, re-run the one whose finding you acted on, asking first unless step 1's answer covered that reviewer's re-runs, cap the rounds, sort each finding into fix, file or drop, and put each decision a reviewer raises to the person and wait for their answer, whatever they approved in step 1.
 
 Commit before each round of reviewers starts, so each one reads a commit, and note HEAD as it starts: a repo's own reviewer copy may not report the commit it read. Commit each fix for a finding on its own, with a message naming the reviewer and the finding (and, with several issues, the issue, as step 3 says), so the gate can tell which change after a reviewer's read answers which finding.
 
@@ -67,7 +70,7 @@ Commit before each round of reviewers starts, so each one reads a commit, and no
 
 Commit, then run `kit:release-engineer` on the final diff, unless the extension's ship gate says otherwise. Give it the issue number (with several, every issue's number and each issue the person dropped), each acceptance criterion the person deferred, with their decision, the base (`origin/<base>`) and an account of the review:
 - each reviewer's last **Reviewed:** line, quoted as it wrote it, or, for a reviewer that wrote none, the HEAD you noted when it started, marked as yours;
-- which reviewers the person chose, so a smaller set than recommended reads as their decision, not a gap;
+- which reviewers the person chose, and when (step 1's question, or again at step 4), so a smaller set than recommended reads as their decision, not a gap;
 - each re-run the person declined;
 - each decision a reviewer put to the person, and the person's answer;
 - when code-reviewer didn't run, what `kit:review`'s docs check searched and changed.
@@ -80,7 +83,7 @@ When review and the gate pass, summarize and stop: what changed, what the review
 
 Before you stop, keep the commit the gate passed under a ref of its own, `git update-ref refs/kit/gated/<branch> HEAD`, which isn't a branch and isn't pushed. Then soft-reset, so the change shows as staged and the person can read it in one diff. Run `git fetch origin` first. If the branch has a PR, check it's still open, as *If the PR has merged* below says; if it has merged, follow that section instead of resetting. If the branch was pushed (as when a PR opened early; `git rev-parse -q --verify origin/<branch>` prints a commit), run `git merge-base --is-ancestor origin/<branch> HEAD` before resetting. If it fails, someone else has pushed to the branch or it was rewritten, and a reset would stage their work as deleted: don't reset; stop and tell the person, naming the branch and the gated commit. The person decides how to bring in the remote commits. By default, merge them (`git merge origin/<branch>`); a rebase would rewrite the commits the reviewers read. Never force-push. The merged change then goes back through the gate, and through review if `kit:review` says it needs it, and you stop again here. If the check passes, reset to the branch's last pushed commit (`git reset --soft origin/<branch>`), so the branch never diverges from the remote. If the branch was never pushed, reset to the merge base (`git reset --soft $(git merge-base HEAD origin/<base>)`). Name the branch and the gated commit in the summary.
 
-The person may relax this ("open PRs as you go once reviewers sign off"); it then holds only for the batch they named. With no stop there's no reset and no gated ref: step 7 skips its checks against the gated commit and its single commit, and pushes the branch's commits as they are. The check that the PR is still open (*If the PR has merged*, below) still runs before each push.
+The person may relax this in advance ("open PRs as you go once reviewers sign off"). Like a standing approval of reviewers (`kit:review` step 2), it holds only for the work they gave it for: this change or issue, or the batch they named. It never answers a decision a reviewer puts to them. With no stop there's no reset and no gated ref: step 7 skips its checks against the gated commit and its single commit, and pushes the branch's commits as they are. The check that the PR is still open (*If the PR has merged*, below) still runs before each push.
 
 ## 7. Open the PR
 
