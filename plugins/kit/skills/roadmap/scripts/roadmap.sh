@@ -3,12 +3,15 @@
 # repo (or $ROADMAP_PROJECT="owner/number") and resolves field and option ids at run time.
 #
 #   roadmap.sh project                  # owner, number, id and URL of the repo's Project
-#   roadmap.sh plan [OWNER/REPO…]       # open issues in board order, from every repo on the board: priority,
-#                                       #   status, milestone, idle days, sub-issues, blockers, PRs, branches;
+#   roadmap.sh plan [OWNER/REPO…]       # open issues from every repo on the board, grouped by priority, in card
+#                                       #   order within each group: priority, status, milestone, idle days,
+#                                       #   sub-issues, blockers, PRs, branches;
 #                                       #   then this repo's (and each named repo's) issues missing from the board
 #   roadmap.sh issues                   # open issues with bodies and comment counts
 #   roadmap.sh milestones               # milestones in order, with open/closed counts
-#   roadmap.sh set N [N…] FIELD OPTION  # e.g. set 12 Status "In Progress"; adds each issue to the Project if needed
+#   roadmap.sh set N [N…] FIELD OPTION  # e.g. set 12 Status Todo; adds each issue to the Project if needed
+#   roadmap.sh claim N [N…]             # start work: Status In Progress, but claims none if any of them is
+#                                       #   already In Progress or closed; adds an issue to the Project if needed
 #   roadmap.sh apply FILE [--check]     # apply an approved change list, skipping lines whose value has moved;
 #                                       #   --check only reports what it would do (format in SKILL.md)
 #   roadmap.sh block N M                # issue N is blocked by issue M
@@ -75,6 +78,30 @@ $(jq -r '.[] | "  \(.resourcePath)  \(.title)"' <<<"$projects")"
 
 issue_db_id() { g api "repos/$REPO/issues/$1" --jq .id; }
 
+# The issue's URL, state (OPEN or CLOSED), its card on this Project ("-" if it has none) and the
+# card's value for single-select field $2 ("none" if empty), tab-separated. Needs resolve_project.
+issue_card() {
+  g api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" -F n="$1" -f f="$2" -f query='
+      query($owner: String!, $name: String!, $n: Int!, $f: String!) {
+        repository(owner: $owner, name: $name) { issue(number: $n) { url state
+          projectItems(first: 20) { nodes { id project { id }
+            fieldValueByName(name: $f) { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } }' \
+    --jq ".data.repository.issue as \$i | ([\$i.projectItems.nodes[] | select(.project.id == \"$P_ID\")][0]) as \$it
+          | [\$i.url, \$i.state, (\$it.id // \"-\"), (\$it.fieldValueByName.name // \"none\")] | @tsv"
+}
+
+# Sets FIELD_ID and OPTION_ID: single-select field $1's option $2 on the Project. Needs resolve_project.
+field_option() {
+  local ids
+  ids=$(g project field-list "$P_NUMBER" --owner "$P_OWNER" --format json \
+    | jq -r --arg f "$1" --arg o "$2" '
+        .fields[] | select(.name == $f)
+        | [.id, ((.options // [])[] | select(.name == $o) | .id)] | @tsv')
+  FIELD_ID=$(cut -f1 <<<"$ids"); OPTION_ID=$(cut -s -f2 <<<"$ids")
+  [[ -n "$FIELD_ID" ]] || die "no field \"$1\" on the Project"
+  [[ -n "$OPTION_ID" ]] || die "field \"$1\" has no option \"$2\""
+}
+
 cmd=${1:-}; shift || true
 case "$cmd" in
   project)
@@ -85,9 +112,11 @@ case "$cmd" in
   plan)
     for r in "$@"; do [[ $r =~ ^[^/[:space:]]+/[^/[:space:]]+$ ]] || die "not an owner/repo: $r"; done
     resolve_project
-    # One paginated query, in board (POSITION) order, so card order within a column is kept.
-    items=$(g api graphql --paginate -F id="$P_ID" -f query='
+    # One paginated query, in board (POSITION) order, so card order within a column is kept, with
+    # the Priority field's options in the board's own order, to group the table by.
+    pages=$(g api graphql --paginate -F id="$P_ID" -f query='
       query($id: ID!, $endCursor: String) { node(id: $id) { ... on ProjectV2 {
+        fields(first: 50) { nodes { ... on ProjectV2SingleSelectField { name options { name } } } }
         items(first: 50, after: $endCursor, orderBy: {field: POSITION, direction: ASC}) {
           pageInfo { hasNextPage endCursor }
           nodes {
@@ -103,15 +132,21 @@ case "$cmd" in
               blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
               linkedBranches(first: 5) { nodes { ref { name } } }
               closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number repository { nameWithOwner } } }
-            } } } } } } }' --jq '.data.node.items.nodes[]' | jq -s .)
+            } } } } } } }' --jq '.data.node | {opts: [.fields.nodes[] | select(.name == "Priority") | .options[].name], items: .items.nodes}')
+    items=$(jq -s '[.[].items[]]' <<<"$pages")
+    popts=$(jq -s '.[0].opts // []' <<<"$pages")
     now=$(date +%s)
     {
       printf '#\tPRIORITY\tSTATUS\tMILESTONE\tLABELS\tIDLE\tCMTS\tSUBS\tLINKS\tTITLE\n'
-      # Items from other repos on a shared board show as owner/repo#N.
-      jq -r --arg repo "$REPO" --argjson now "$now" '
+      # Items from other repos on a shared board show as owner/repo#N. Grouped by Priority in the
+      # field's option order, then a value that isn't an option, then none; sort_by is stable, so
+      # card order holds within each group.
+      jq -r --arg repo "$REPO" --argjson now "$now" --argjson opts "$popts" '
         def ref: if .repository.nameWithOwner == $repo then "#\(.number)"
                  else "\(.repository.nameWithOwner)#\(.number)" end;
-        .[] | select(.content.number and .content.state == "OPEN")
+        def rank: .priority.name as $p
+          | if $p == null then ($opts | length) + 1 else ($opts | index($p)) // ($opts | length) end;
+        [.[] | select(.content.number and .content.state == "OPEN")] | sort_by(rank) | .[]
         | .content as $c
         | ([ ($c.blockedBy.nodes[] | select(.state == "OPEN") | "blocked-by:\(ref)"),
              ($c.closedByPullRequestsReferences.nodes[] | "pr:\(ref)"),
@@ -141,8 +176,9 @@ case "$cmd" in
     echo
     if [[ -n "$missing" ]]; then echo "NOT ON THE PROJECT:"; echo "$missing"
     else echo "All open issues in $(paste -sd , - <<<"$checked" | sed 's/,/, /g') are on the Project."; fi
-    unchecked=$(jq -r '.[].content.repository.nameWithOwner // empty' <<<"$items" | sort -u \
-      | grep -vxF -f <(echo "$checked") || true)
+    # Only repos with an open issue on the board: a closed card waiting to be archived isn't work.
+    unchecked=$(jq -r '.[] | select(.content.number and .content.state == "OPEN") | .content.repository.nameWithOwner' <<<"$items" \
+      | sort -u | grep -vxF -f <(echo "$checked") || true)
     if [[ -n "$unchecked" ]]; then
       echo "Also on the board, not checked for missing issues: $(paste -sd ' ' - <<<"$unchecked")"
       echo "  Only if the Roadmap section says this board holds a repo's whole plan: roadmap.sh plan <that repo>"
@@ -167,17 +203,16 @@ case "$cmd" in
     [[ $# -ge 3 ]] || die "usage: roadmap.sh set ISSUE [ISSUE…] FIELD OPTION"
     args=("$@")
     field=${args[$#-2]} option=${args[$#-1]}
-    issues=("${args[@]:0:$#-2}")
-    for n in "${issues[@]}"; do [[ $n =~ ^[0-9]+$ ]] || die "not an issue number: $n"; done
+    issues=()
+    for n in "${args[@]:0:$#-2}"; do
+      n=${n#\#}
+      [[ $n =~ ^[0-9]+$ ]] || die "not an issue number: $n"
+      n=$((10#$n))
+      [[ " ${issues[*]:-} " == *" $n "* ]] || issues+=("$n")
+    done
     # Look the Project and its field ids up once, however many issues are set.
     resolve_project
-    ids=$(g project field-list "$P_NUMBER" --owner "$P_OWNER" --format json \
-      | jq -r --arg f "$field" --arg o "$option" '
-          .fields[] | select(.name == $f)
-          | [.id, ((.options // [])[] | select(.name == $o) | .id)] | @tsv')
-    field_id=$(cut -f1 <<<"$ids"); option_id=$(cut -s -f2 <<<"$ids")
-    [[ -n "$field_id" ]] || die "no field \"$field\" on the Project"
-    [[ -n "$option_id" ]] || die "field \"$field\" has no option \"$option\""
+    field_option "$field" "$option"
     first=1
     for n in "${issues[@]}"; do
       [[ $first -eq 1 ]] || pause; first=0
@@ -190,9 +225,69 @@ case "$cmd" in
         item=$(g project item-add "$P_NUMBER" --owner "$P_OWNER" --url "$url" --format json --jq .id)
         pause
       fi
-      g project item-edit --id "$item" --project-id "$P_ID" --field-id "$field_id" \
-        --single-select-option-id "$option_id" >/dev/null
+      g project item-edit --id "$item" --project-id "$P_ID" --field-id "$FIELD_ID" \
+        --single-select-option-id "$OPTION_ID" >/dev/null
       echo "#$n: $field = $option"
+    done
+    ;;
+
+  claim)
+    [[ $# -ge 1 ]] || die "usage: roadmap.sh claim ISSUE [ISSUE…]"
+    list=" "
+    for n in "$@"; do
+      n=${n#\#}
+      [[ $n =~ ^[0-9]+$ ]] || die "not an issue number: $n"
+      n=$((10#$n))
+      [[ $list == *" $n "* ]] || list+="$n "
+    done
+    resolve_project
+    field_option Status "In Progress"
+    # Read every issue before writing any: if one is taken, claim none, so there's nothing to undo.
+    refused=""
+    for n in $list; do
+      out=$(issue_card "$n" Status) || { echo "roadmap.sh: nothing claimed." >&2; exit 1; }
+      IFS=$'\t' read -r _ st _ cur <<<"$out"
+      if [[ $st == CLOSED ]]; then refused+="roadmap.sh: #$n is closed: check the number."$'\n'
+      elif [[ $cur == "In Progress" ]]; then refused+="roadmap.sh: #$n is already In Progress: someone may be working on it."$'\n'; fi
+    done
+    if [[ -n $refused ]]; then printf %s "$refused" >&2; echo "roadmap.sh: nothing claimed." >&2; exit 1; fi
+
+    claimed=""
+    # $1 is the issue the run stopped at; $2 is race when it was taken after the read, or edit when
+    # its Status write failed, which may have landed all the same.
+    stop_claim() {
+      local rest="" seen=0 m
+      for m in $list; do
+        [[ $m != "$1" ]] || seen=1
+        [[ $seen -eq 0 ]] || rest+=" $m"
+      done
+      echo "Stopped. Claimed:${claimed:- none}. Not claimed:$(sed 's/ / #/g' <<<"$rest")." >&2
+      if [[ ${2:-} == race ]]; then
+        [[ -z $claimed ]] || echo "Ask the person whether to keep the claims above. Undo one with: roadmap.sh set N Status <the value it had, or Todo for none>" >&2
+      else
+        echo "Once the error above is dealt with (if GitHub refused the call, once roadmap.sh limit says it accepts calls), run: roadmap.sh claim${rest}${claimed:+ (not the whole list: the issues this run claimed would be refused)}" >&2
+        [[ ${2:-} != edit ]] || echo "A failed write can still land: if #$1 reads In Progress now, this run claimed it, so leave it out of that rerun." >&2
+      fi
+      exit 1
+    }
+    first=1
+    for n in $list; do
+      [[ $first -eq 1 ]] || pause; first=0
+      # Read again just before writing, which narrows the race with another claim but can't close it.
+      out=$(issue_card "$n" Status) || stop_claim "$n"
+      IFS=$'\t' read -r url st item cur <<<"$out"
+      if [[ $st == CLOSED ]]; then echo "roadmap.sh: #$n was closed after this run read it." >&2; stop_claim "$n" race; fi
+      if [[ $cur == "In Progress" ]]; then echo "roadmap.sh: #$n went In Progress after this run read it: someone else may have just claimed it." >&2; stop_claim "$n" race; fi
+      note=""
+      if [[ $item == - ]]; then
+        item=$(g project item-add "$P_NUMBER" --owner "$P_OWNER" --url "$url" --format json --jq .id) || stop_claim "$n"
+        pause
+        note=" (it wasn't on the board: added its card, with no Priority yet)"
+      fi
+      (g project item-edit --id "$item" --project-id "$P_ID" --field-id "$FIELD_ID" \
+        --single-select-option-id "$OPTION_ID" >/dev/null) || stop_claim "$n" edit
+      echo "#$n: Status $cur → In Progress$note"
+      claimed+=" #$n"
     done
     ;;
 
@@ -353,14 +448,8 @@ case "$cmd" in
           elif [[ $st == open ]]; then CUR=open
           else CUR=${reason//_/ }; fi ;;
         field)
-          out=$(g api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" -F n="${N[$i]}" -f f="${F[$i]}" -f query='
-              query($owner: String!, $name: String!, $n: Int!, $f: String!) {
-                repository(owner: $owner, name: $name) { issue(number: $n) { url
-                  projectItems(first: 20) { nodes { id project { id }
-                    fieldValueByName(name: $f) { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } }' \
-            --jq ".data.repository.issue as \$i | ([\$i.projectItems.nodes[] | select(.project.id == \"$P_ID\")][0]) as \$it
-                  | [\$i.url, (\$it.id // \"-\"), (\$it.fieldValueByName.name // \"none\")] | @tsv") || return 1
-          IFS=$'\t' read -r URL ITEM CUR <<<"$out" ;;
+          out=$(issue_card "${N[$i]}" "${F[$i]}") || return 1
+          IFS=$'\t' read -r URL _ ITEM CUR <<<"$out" ;;
       esac
     }
 
@@ -595,7 +684,7 @@ case "$cmd" in
     ;;
 
   *)
-    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 && /^set -euo/ { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

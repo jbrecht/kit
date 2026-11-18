@@ -38,7 +38,7 @@ A repo can add notes for this skill in `.claude/kit/skills/roadmap.md`, under `#
 
 The **owner** (named in the Roadmap section) sets Priority, assigns milestones, and approves
 new issues proposed by agents. Agents may:
-- set Status (In Progress when work starts),
+- set Status to In Progress when work starts (`roadmap.sh claim`),
 - file an issue the owner asked for, or a draft the owner approved,
 - add the issue to the Project at Status Todo, with labels and a milestone if one obviously
   fits (say which one you chose),
@@ -60,22 +60,26 @@ refuses a call, it prints `gh`'s own error and the rate-limit reset time.
 
 **Read the plan:**
 ```bash
-roadmap.sh plan          # open issues in board order: Priority, Status, milestone, labels, days idle,
-                         # comments, sub-issues, open blockers, PRs and branches; then issues not on the board
+roadmap.sh plan          # open issues grouped by Priority (in the field's option order, then none),
+                         # in card order within each group: Priority, Status, milestone, labels, days
+                         # idle, comments, sub-issues, open blockers, PRs and branches; then issues not
+                         # on the board
 roadmap.sh milestones    # goals in order, with open/closed counts
 roadmap.sh issues        # every open issue with its body
 gh issue view N --comments
 ```
+Changing a field doesn't move a card, so an issue whose Priority just changed sits in its new
+group at its old card position until the owner drags it.
 
 **A board shared by several repos:** `plan` lists every open item on the Project, showing
 another repo's issues as `owner/repo#N`. Its not-on-the-board check covers only this repo,
-since a board may hold a few of another repo's issues on purpose; `plan` names the repos it
-skipped. When another repo's whole plan lives on this board, the Roadmap section says so, and
+since a board may hold a few of another repo's issues on purpose; `plan` names the other repos
+with open issues on the board, which it skipped. When another repo's whole plan lives on this board, the Roadmap section says so, and
 you run `roadmap.sh plan owner/repo` to check that repo too. Read another repo's issue with
 `gh issue view N -R owner/repo --comments`: a bare `N` is this repo's issue. Milestones belong to
 one repo, so another repo's issues carry that repo's milestones, or none, never this repo's
 goals, and the Goals view can't group them under this repo's goals. `milestones`, `issues`,
-`set`, `apply`, `block` and `sub` work on this repo's issues only.
+`set`, `claim`, `apply`, `block` and `sub` work on this repo's issues only.
 
 **New work comes up** (a bug, a follow-up, an idea mid-task): file an issue rather than doing
 it on the spot, unless the owner says otherwise. Folding it into the current change hides it
@@ -102,7 +106,16 @@ As a <user who…>, I want <…>, so that <…>.
 - [ ] Open question: <design question the owner must answer>
 ```
 
-**Start work on an issue:** `roadmap.sh set N Status "In Progress"`, then work on a branch.
+**Start work on an issue:** claim it, then work on a branch.
+```bash
+roadmap.sh claim N       # Status In Progress, unless it's already In Progress or closed
+roadmap.sh claim 3 4 5   # several: reads them all first, and claims none if any is taken
+```
+A refused claim writes nothing and exits non-zero: someone else may have the issue, so ask
+before going on. `claim` reads each issue again just before writing it, which narrows the race
+with another claim but can't close it. If it stops partway, it says which issues it claimed
+and which to claim again. Undo a claim with `roadmap.sh set N Status` and the value it had,
+or `Todo` where `claim` printed `none`: `set` can't clear a field.
 Put `Fixes #N` in the PR description so merging closes the issue and the Project moves it to Done,
 or `Part of #N` while an acceptance criterion can only be checked after merge (`kit:do-issue`
 step 7 has the rule).
@@ -112,6 +125,22 @@ step 7 has the rule).
 roadmap.sh block N M     # N is blocked by M
 roadmap.sh sub P C       # C becomes a sub-issue of P
 ```
+
+**Move an issue to another repo:** `gh issue transfer N owner/repo` keeps blocked-by links and
+sub-issues, drops a milestone the new repo lacks, and leaves bare `#N` references in the body
+pointing at the new repo's issues: repoint them. It doesn't move the card. The old card stays
+on the old repo's board, still showing its Priority and Status, now as another repo's issue, and
+the issue isn't on the new repo's board. If the two repos share one board, the card is already
+right. Otherwise, from the new repo, add the issue to its board and delete the old card, pacing
+the writes:
+```bash
+roadmap.sh set N Status Todo   # its old Status, e.g. Todo; adds the card to this repo's board
+gh api graphql -f url=<issue URL> -f query='query($url: URI!) { resource(url: $url) { ... on Issue {
+  projectItems(first: 20) { nodes { id project { number url } } } } } }'   # the old card's id
+gh project item-delete <old Project number> --owner <old Project owner> --id <old card id>
+```
+The new card has no Priority. Propose the old one to the owner:
+`#N → Priority → none → <old Priority> — transferred from <old repo>`.
 
 **Apply an approved list of changes** (a grooming run's proposals, once the owner approves
 them): write the approved lines to a change file, one tab-separated change per line, and run
@@ -125,13 +154,16 @@ new-goal	Sessions coordinate	One-line description of the goal
 20	close	open	not planned	Superseded by #12: the fix landed there.
 goal	kit proven	open	closed
 ```
-- An issue line is the issue, the field, the value it had when the list was read, and the new
-  value. The field is a single-select field on the Project (Priority, Status), `milestone`, or
-  `close`, whose values are `open`, `completed` and `not planned`. `none` is an empty value, so
-  it clears a field or a milestone; `plan`'s `NO PRIORITY`, `NO STATUS` and `backlog` mean
-  `none` too. A current value that isn't one of the field's options (or an existing
-  milestone) is refused before any issue is read, rather than reported as moved. A `close`
-  line may carry a fifth column, a comment posted just after the close.
+- An issue line is the issue (`12`, or `#12` as `plan` prints it), the field, the value it had
+  when the list was read, and the new value. The field, in any case, is a single-select field
+  on the Project (Priority, Status), `milestone`, or `close`, whose new values are `open`,
+  `completed` and `not planned`; its current value may also be `duplicate`, for an issue
+  closed as one. `none` is an empty value, so it clears a field or a milestone; `plan`'s
+  `NO PRIORITY`, `NO STATUS` and `backlog` mean `none` too. A current value that isn't one of
+  the field's options (or an existing milestone) is refused before any issue is read, rather
+  than reported as moved. A `close` line may carry a fifth column, a comment posted just after
+  the close. Each issue and field, and each goal, gets one line: a file that repeats one is
+  refused.
 - A `new-goal` line creates a milestone. New goals come last, after every existing goal, since
   a milestone's number is its place in the order; to put one earlier, the owner reorders the
   goals by hand.
@@ -148,6 +180,10 @@ roadmap.sh apply changes.tsv --check   # reads only: each line will change, is a
 roadmap.sh apply changes.tsv           # the same check, then new goals, reopened goals, issue lines in
                                        #   file order, and closed goals last
 ```
+If the file changes after `--check` (the owner approves one more line, say), run `--check`
+again before the real run. The real run checks every line too, but it doesn't stop after its
+check, so nobody sees what the new line will do before it's written.
+
 Just before each write, `apply` reads the field again. A line whose value is no longer the one
 in the file has **moved**: someone changed it since the list was read. It skips that line and
 lists it at the end, for the owner to look at again. The exception is a card this run added:
@@ -156,8 +192,8 @@ that appears there counts as the board's, the approved value is written over it,
 output says so. `--check` can't know what the workflow sets, so its write count is an upper
 bound for files that add cards. A line that already has its new value
 counts as done, so after a refusal you rerun the same file and nothing is written twice. It
-stops at the first refusal, prints the reset times and lists the lines it didn't apply. It
-can't change card order; the owner drags cards on the board. On a Project whose workflows
+stops at the first call that fails, lists the lines it didn't apply and, when GitHub refused
+the call, prints the reset times. It can't change card order; the owner drags cards on the board. On a Project whose workflows
 close an issue when its Status becomes Done, a Status line to Done closes the issue too, so
 use a `close` line for that instead.
 

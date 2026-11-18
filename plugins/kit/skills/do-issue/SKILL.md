@@ -28,7 +28,7 @@ Handed several issues to ship together, run the pipeline once for the batch: one
 
 ## 0. Claim the issue
 
-The moment you're handed it, before planning, mark it taken so nobody else starts it. When the repo has a roadmap, load `kit:roadmap` and run its `roadmap.sh set N Status "In Progress"`; with several issues, claim each one (`roadmap.sh set 84 85 90 Status "In Progress"`). That's the one claim; don't add a second signal. If the work is abandoned, or an issue is dropped from the batch, undo the claim on each issue it leaves, without being asked: a stale claim reads as "somebody has this" and parks the issue.
+The moment you're handed it, before planning, mark it taken so nobody else starts it. When the repo has a roadmap, load `kit:roadmap` and run its `roadmap.sh claim N`; with several issues, claim them in one call (`roadmap.sh claim 84 85 90`). It sets Status to In Progress, and refuses, claiming none, if any of them is already In Progress or closed. On a refusal, stop and ask the person: someone else may be working on that issue. Carry on only if the person says the claim is theirs (they claimed it before handing it over, or this session is resuming its own work), and then claim the rest of the batch. Check a closed issue's number with them. That's the one claim; don't add a second signal. If the work is abandoned, or an issue is dropped from the batch, undo the claim on each issue it leaves, without being asked, with `roadmap.sh set N Status` and the value `claim` printed it had, or Todo where it printed `none`, since `set` can't clear a field: a stale claim reads as "somebody has this" and parks the issue.
 
 ## 1. Plan
 

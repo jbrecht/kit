@@ -4,6 +4,12 @@
 #   STUB_ON_WRITE=k:JSON  before the k-th write, apply {"issue":N,"field":F,"value":V} (someone else's edit)
 #   STUB_ITEM_ADDED=F=V   the board's "item added" workflow: adding a card sets field F to V
 #                         (default Status=Todo, as on the template board; empty turns it off)
+#   STUB_PAGE_SIZE=k      --paginate splits the board into pages of k cards (default: one page)
+#   STUB_FAIL_READ=k      the k-th read of an issue's card (the GraphQL issue query) is refused
+#   STUB_FAIL_AFTER=k     the k-th write is an item-edit that's applied, then reported as failed
+# The board's cards, in position order, are S["board"]: "12" for this repo's issue (it needs an
+# item), "owner/repo#4" for S["foreign"]["owner/repo#4"] ({"state", "fields"}), "draft" for a draft.
+# S["project_fields"] replaces the Project's single-select fields and their options, in order.
 import json, os, subprocess, sys, time
 
 state_path = os.environ["STUB_STATE"]
@@ -36,6 +42,37 @@ def emit(obj):
     else:
         print(s)
 
+def title(ref): return f"Issue {ref}"
+
+def card(ref):
+    # One board item as plan's query returns it.
+    if ref == "draft":
+        return {"priority": None, "status": None, "content": {}}
+    if "#" in ref:
+        repo, n = ref.split("#"); it = S["foreign"][ref]
+    else:
+        repo, n = REPO, ref; it = S["issues"][ref]
+    fv = it.get("fields", {})
+    days = it.get("idle", 0)
+    return {"priority": {"name": fv["Priority"]} if fv.get("Priority") else None,
+            "status": {"name": fv["Status"]} if fv.get("Status") else None,
+            "content": {"number": int(n), "title": title(ref), "state": it.get("state", "open").upper(),
+                        "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400 - 60)),
+                        "repository": {"nameWithOwner": repo}, "milestone": {"title": it["milestone"]} if it.get("milestone") else None,
+                        "labels": {"nodes": []}, "comments": {"totalCount": 0}, "subIssuesSummary": {"total": 0, "completed": 0},
+                        "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"nodes": []}}}
+
+def board_pages():
+    nodes = [card(r) for r in S.get("board", [])]
+    k = int(os.environ.get("STUB_PAGE_SIZE") or 0) or max(len(nodes), 1)
+    pages = [nodes[i:i + k] for i in range(0, len(nodes), k)] or [[]]
+    for j, page in enumerate(pages):
+        # Every field, as fields(first:) returns them: {} for one that isn't single-select.
+        fl = [{}] + [{"name": f, "options": [{"name": o} for o in os_]} for f, os_ in project_fields().items()]
+        yield {"data": {"node": {"fields": {"nodes": fl},
+                                 "items": {"pageInfo": {"hasNextPage": j < len(pages) - 1, "endCursor": str(j)},
+                                           "nodes": page}}}}
+
 def write(desc):
     S["writes"] = S.get("writes", 0) + 1
     k = S["writes"]
@@ -45,6 +82,8 @@ def write(desc):
         iss = S["issues"][str(h["issue"])]
         if h["field"] in ("milestone", "state"): iss[h["field"]] = h["value"]
         else: iss["fields"][h["field"]] = h["value"]
+    if os.environ.get("STUB_FAIL_AFTER") and int(os.environ["STUB_FAIL_AFTER"]) == k and not desc.startswith("item-edit"):
+        sys.stderr.write(f"stub: STUB_FAIL_AFTER={k} on a write that isn't an item-edit: {desc}\n"); sys.exit(2)
     if os.environ.get("STUB_FAIL_AT") and int(os.environ["STUB_FAIL_AT"]) == k:
         save()
         sys.stderr.write("HTTP 403: You have exceeded a secondary rate limit.\n"); sys.exit(1)
@@ -53,6 +92,7 @@ def write(desc):
 
 REPO = "o/r"; PID = "PVT_1"
 FIELDS = {"Status": ["Todo", "In Progress", "Done"], "Priority": ["Now", "Next", "Later"]}
+def project_fields(): return S.get("project_fields", FIELDS)   # a scenario may reorder or drop them
 
 def fid(name): return "F_" + name
 def oid(field, o): return f"O_{field}_{o}"
@@ -67,10 +107,10 @@ if args[:2] == ["repo", "view"]:
         emit({"projectsV2": {"Nodes": [{"closed": False, "title": "R Roadmap", "id": PID, "url": "u", "number": 1,
                                          "resourcePath": "/users/o/projects/1"}]}})
     else:
-        emit({"nameWithOwner": REPO})
+        emit({"nameWithOwner": args[2] if len(args) > 2 and not args[2].startswith("-") else REPO})
 elif args[:2] == ["project", "field-list"]:
     fl = [{"name": "Title", "id": "F_T", "type": "ProjectV2Field"}, {"name": "Milestone", "id": "F_M", "type": "ProjectV2Field"}]
-    for f, os_ in FIELDS.items():
+    for f, os_ in project_fields().items():
         fl.append({"name": f, "id": fid(f), "type": "ProjectV2SingleSelectField",
                    "options": [{"name": o, "id": oid(f, o)} for o in os_]})
     emit({"fields": fl})
@@ -90,21 +130,50 @@ elif args[:2] == ["project", "item-edit"]:
         o = opt("--single-select-option-id").split("_", 2)[2]
         write(f"item-edit #{n} {f}={o}"); S["issues"][n]["fields"][f] = o
     save()
+    if os.environ.get("STUB_FAIL_AFTER") and int(os.environ["STUB_FAIL_AFTER"]) == S["writes"]:
+        sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+elif args[:2] == ["issue", "list"]:
+    repo = opt("-R")
+    if repo == REPO:
+        out = [{"number": int(n), "title": title(n)} for n, i in sorted(S["issues"].items(), key=lambda x: int(x[0]))
+               if not i.get("pr") and i.get("state", "open") == "open"]
+    else:
+        out = [{"number": int(r.split("#")[1]), "title": title(r)} for r, i in S.get("foreign", {}).items()
+               if r.startswith(repo + "#") and i.get("state", "open") == "open"]
+    emit(out)
 elif args[0] == "api":
     path = next(a for a in args[1:] if a.startswith("repos/") or a in ("graphql", "rate_limit"))
     method = opt("-X") or ("POST" if ("-f" in args or "-F" in args) and path != "graphql" else "GET")
     f = fields_kv("-f"); F = fields_kv("-F")
     if path == "rate_limit":
         emit({"resources": {"graphql": {"remaining": 0, "limit": 5000, "reset": 0}, "core": {"remaining": 0, "limit": 5000, "reset": 0}}})
+    elif path == "graphql" and "id" in F:
+        # plan's board query; gh --paginate applies --jq to each page in turn. GitHub fails the whole
+        # query when field(name:) names a field the Project doesn't have.
+        q = f.get("query", "")
+        missing = [m for m in __import__("re").findall(r'field\(name: *"([^"]+)"\)', q) if m not in project_fields()]
+        if missing:
+            sys.stderr.write(f"gh: Could not resolve to a Unions::ProjectV2FieldConfiguration with the name {missing[0]}\n"); sys.exit(1)
+        for page in board_pages():
+            emit(page)
+    elif path == "graphql" and "url" in f:
+        # set's lookup of the issue's cards.
+        iss = S["issues"][f["url"].rsplit("/", 1)[1]]
+        nodes = [{"id": iss["item"], "project": {"id": PID}}] if iss.get("item") else []
+        emit({"data": {"resource": {"projectItems": {"nodes": nodes}}}})
     elif path == "graphql":
-        n = F["n"]; iss = S["issues"].get(n)
+        S["reads"] = S.get("reads", 0) + 1; save()
+        if os.environ.get("STUB_FAIL_READ") and int(os.environ["STUB_FAIL_READ"]) == S["reads"]:
+            sys.stderr.write("HTTP 403: You have exceeded a secondary rate limit.\n"); sys.exit(1)
+        n = str(int(F["n"])); iss = S["issues"].get(n)   # gh -F sends 012 as the number 12
         if iss is None or iss.get("pr"):
             sys.stderr.write(f"GraphQL: Could not resolve to an Issue with the number of {n}.\n"); sys.exit(1)
         nodes = []
         if iss.get("item"):
             v = iss["fields"].get(f["f"])
             nodes.append({"id": iss["item"], "project": {"id": PID}, "fieldValueByName": {"name": v} if v else None})
-        emit({"data": {"repository": {"issue": {"url": f"https://github.com/{REPO}/issues/{n}", "projectItems": {"nodes": nodes}}}}})
+        emit({"data": {"repository": {"issue": {"url": f"https://github.com/{REPO}/issues/{n}", "state": iss.get("state", "open").upper(),
+                                                "projectItems": {"nodes": nodes}}}}})
     elif path.startswith(f"repos/{REPO}/milestones"):
         if method == "GET":
             emit([dict(m, state=m.get("state", "open"), open_issues=len(open_in(m["title"]))) for m in S["milestones"]])
@@ -136,7 +205,8 @@ elif args[0] == "api":
             save(); emit({})
         else:
             ms = iss.get("milestone")
-            emit({"pull_request": {} if iss.get("pr") else None, "milestone": {"title": ms} if ms else None,
+            emit({"html_url": f"https://github.com/{REPO}/issues/{n}",
+                  "pull_request": {} if iss.get("pr") else None, "milestone": {"title": ms} if ms else None,
                   "state": iss.get("state", "open"), "state_reason": iss.get("state_reason")})
     else:
         sys.stderr.write(f"stub: unhandled api {args}\n"); sys.exit(2)

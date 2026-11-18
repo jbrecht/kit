@@ -8,7 +8,8 @@ propose. Your inputs are the GitHub issues and the actual codebase. Think in use
 
 `roadmap.sh` is the script path `kit:roadmap` gives; run it from the repo.
 ```bash
-roadmap.sh plan           # the board in order, with what's missing from it; add owner/repo for
+roadmap.sh plan           # the board grouped by Priority, in card order within each group, with
+                          #   what's missing from it; add owner/repo for
                           #   each other repo the Roadmap section says shares the board
 roadmap.sh milestones     # goals in order
 roadmap.sh issues         # every open issue's body
@@ -87,7 +88,8 @@ shipped features with an obvious follow-up. Search for duplicates first
 
 Once the owner approves (all of the list, or the lines they name), the main session writes the
 approved lines to a change file and applies them with `roadmap.sh apply`, as SKILL.md
-describes: `--check` first, then the real run. Report the lines it lists as **moved** to the
+describes: `--check` first, then the real run, with `--check` run again whenever the file
+changes in between. Report the lines it lists as **moved** to the
 owner rather than reapplying them: someone changed that value after you read it, so the
 proposal was made against an old board. Report a goal it lists as not closed the same way:
 issues or PRs are still open in it. For a close, the proposal's rationale goes in the
