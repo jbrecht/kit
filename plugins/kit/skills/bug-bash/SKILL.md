@@ -46,7 +46,7 @@ Load `kit:roadmap` for its script. Write the approved close lines to a change fi
 
 ## 4. Hand the batch to `kit:do-issue`
 
-Load `kit:do-issue` with the approved issue numbers (`kit:do-issue 12 15 18`). It claims each one, and runs review, the gate and the stop for approval once, on one branch with one PR and a `Fixes #N` line per issue. Tell it:
+Load `kit:do-issue` with the approved issue numbers (`kit:do-issue 12 15 18`). It claims each one, and runs review, the gate and the stop for approval once, on one branch with one PR and a `Fixes #N` (or `Part of #N`) line per issue. Tell it:
 - the triage is step 1's plan: each issue's files and one-line plan, the fixes that touch the same file, and any work they genuinely share. Its batch check needn't start the product-manager again;
 - this is a bug bash, so the batch spans areas on purpose and only size or risk makes a fix a misfit. A fix that turns out bigger or riskier than the triage said goes to the person as a misfit, as `kit:do-issue` says; if they drop it, it follows do-issue's steps for dropping an issue and goes in the summary as not quick.
 

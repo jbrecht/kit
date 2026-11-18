@@ -116,9 +116,11 @@ before going on. `claim` reads each issue again just before writing it, which na
 with another claim but can't close it. If it stops partway, it says which issues it claimed
 and which to claim again. Undo a claim with `roadmap.sh set N Status` and the value it had,
 or `Todo` where `claim` printed `none`: `set` can't clear a field.
-Put `Fixes #N` in the PR description so merging closes the issue and the Project moves it to Done,
-or `Part of #N` while an acceptance criterion can only be checked after merge (`kit:do-issue`
-step 7 has the rule).
+Put `Fixes #N` in the PR description, or `Part of #N` while an acceptance criterion is deferred
+or can only be checked after merge. Merging `Fixes #N` closes the issue and the Project moves it
+to Done only when the PR targets the default branch. With `Part of #N`, or after a PR into
+another branch, the issue stays open: ask the owner to close it once every criterion has passed
+(`kit:do-issue` step 7 has the rule).
 
 **Record a dependency or split:**
 ```bash
