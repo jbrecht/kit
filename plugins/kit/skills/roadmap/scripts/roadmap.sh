@@ -7,7 +7,9 @@
 #                                       #   order within each group: priority, status, milestone, idle days,
 #                                       #   sub-issues, blockers, PRs, branches;
 #                                       #   then this repo's (and each named repo's) issues missing from the board
-#   roadmap.sh issues                   # open issues with bodies and comment counts
+#   roadmap.sh issues [N…]              # open issues with bodies and comment counts (with numbers, just those)
+#   roadmap.sh facts [N…]               # each open issue's grooming facts, in plan's order: Decision lines, latest
+#                                       #   comment, parent, blockers, PRs, branches, commits, named paths; no writes
 #   roadmap.sh milestones               # milestones in order, with open/closed counts
 #   roadmap.sh set N [N…] FIELD OPTION  # e.g. set 12 Status Todo; adds each issue to the Project if needed
 #   roadmap.sh claim N [N…]             # start work: Status In Progress, but claims none if any of them is
@@ -102,6 +104,18 @@ field_option() {
   [[ -n "$OPTION_ID" ]] || die "field \"$1\" has no option \"$2\""
 }
 
+# The issue numbers in the arguments, space-separated, each once, without # or leading zeros.
+issue_numbers() {
+  local n out=" "
+  for n in "$@"; do
+    n=${n#\#}
+    [[ $n =~ ^[0-9]+$ ]] || die "not an issue number: $n"
+    n=$((10#$n))
+    [[ $out == *" $n "* ]] || out+="$n "
+  done
+  out=${out# }; printf %s "${out% }"
+}
+
 cmd=${1:-}; shift || true
 case "$cmd" in
   project)
@@ -186,11 +200,283 @@ case "$cmd" in
     ;;
 
   issues)
-    # Open issues with their bodies, for reading the backlog in one go.
+    # Open issues with their bodies, for reading the backlog in one go; with numbers, only those.
+    want=$(issue_numbers "$@")
     g issue list -R "$REPO" --state open --limit 1000 \
       --json number,title,labels,milestone,updatedAt,comments,body \
-      | jq -r 'sort_by(.number)[] |
-          "## #\(.number) \(.title)\n[\([.labels[].name] | join(", "))] milestone: \(.milestone.title // "backlog") · updated \(.updatedAt[0:10]) · \(.comments | length) comments\n\n\(.body)\n"'
+      | jq -r --arg repo "$REPO" --argjson want "[${want// /,}]" '
+          # Issue text is untrusted: no control characters but tab and newline, which could forge lines.
+          def text: gsub("\r\n"; "\n") | gsub("[\\x{0}-\\x{8}\\x{b}-\\x{1f}\\x{7f}-\\x{9f}\\p{Cf}\\p{Zl}\\p{Zp}]"; " ");
+          (if $want == [] then . else map(select(.number as $n | $want | index($n))) end) as $shown
+          | ($shown | sort_by(.number)[] |
+              "## #\(.number) \(.title | text)\n[\([.labels[].name] | join(", ") | text)] milestone: \(.milestone.title // "backlog" | text) · updated \(.updatedAt[0:10]) · \(.comments | length) comments\n\n\(.body | text)\n"),
+            ([$want[] | select(. as $n | [$shown[].number] | index($n) | not) | "#\(.)"]
+             | select(length > 0) | "Not open issues of \($repo) (closed, a pull request, or no such number): \(join(" "))")'
+    ;;
+
+  facts)
+    # Grooming facts for every open issue (or the ones named), in plan's order, then the issues
+    # that aren't on the board. One paginated query reads the board's order, one reads the issues
+    # 50 at a time, and each extra page of comments is one query for every issue that has one.
+    # Commits, branches and paths come from this checkout's git, so facts covers this repo only.
+    # Issue text is untrusted: it's printed without control characters, cut to length before any
+    # regex, and only ever tested as data.
+    for a in "$@"; do
+      [[ $a =~ ^#?[0-9]+$ ]] || die "not an issue number of $REPO: $a. facts reads this checkout's git, so run it in another repo's own checkout for that repo's issues."
+    done
+    want=$(issue_numbers "$@")
+    top=$(git rev-parse --show-toplevel 2>/dev/null) || die "facts reads the repo's git history: run it inside a checkout of $REPO"
+    resolve_project
+    T=$(mktemp -d); trap 'rm -rf "$T"; rm -f "$ERRF"' EXIT
+    calls=2   # gh repo view and the Project lookup
+
+    g api graphql --paginate -F id="$P_ID" -f query='
+      query FactsBoard($id: ID!, $endCursor: String) { node(id: $id) { ... on ProjectV2 {
+        fields(first: 50) { nodes { ... on ProjectV2SingleSelectField { name options { name } } } }
+        items(first: 100, after: $endCursor, orderBy: {field: POSITION, direction: ASC}) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            priority: fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+            status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+            content { ... on Issue { number state repository { nameWithOwner } } } } } } } }' \
+      --jq '.data.node | {opts: [.fields.nodes[] | select(.name == "Priority") | .options[].name], items: .items.nodes}' >"$T/board"
+    calls=$((calls + $(jq -s length "$T/board")))
+
+    CMTS='pageInfo { hasNextPage endCursor } nodes { author { login } authorAssociation createdAt body }'
+    PR='number state author { login } authorAssociation repository { nameWithOwner }'
+    ISSUE="number title state updatedAt body author { login } authorAssociation editor { login } milestone { title }
+      parent { number state repository { nameWithOwner } }
+      subIssuesSummary { total completed }
+      blockedBy(first: 50) { nodes { number state repository { nameWithOwner } } }
+      linkedBranches(first: 20) { nodes { ref { name } } }
+      closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { $PR } }
+      timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: 50) { nodes { ... on CrossReferencedEvent {
+        source { ... on PullRequest { $PR } } } } }
+      comments(first: 100) { totalCount $CMTS }"
+    if [[ -z $want ]]; then
+      # The issues' pageInfo comes before the comments' in the query, since gh --paginate follows
+      # the first pageInfo in each response.
+      g api graphql --paginate -f owner="${REPO%/*}" -f name="${REPO#*/}" -f query="
+        query FactsIssues(\$owner: String!, \$name: String!, \$endCursor: String) { repository(owner: \$owner, name: \$name) {
+          issues(states: OPEN, first: 50, after: \$endCursor, orderBy: {field: CREATED_AT, direction: ASC}) {
+            pageInfo { hasNextPage endCursor } nodes { $ISSUE } }
+          owner { login } defaultBranchRef { name } } }" \
+        --jq '{owner: .data.repository.owner.login, def: .data.repository.defaultBranchRef.name, issues: .data.repository.issues.nodes}' >"$T/pages"
+    else
+      # The numbers named, 50 to a query. GitHub refuses the whole query if one isn't an issue.
+      : >"$T/pages"
+      set -- $want
+      while [[ $# -gt 0 ]]; do
+        sel="" k=0
+        while [[ $# -gt 0 && $k -lt 50 ]]; do sel+=" i$1: issue(number: $1) { $ISSUE }"; shift; k=$((k + 1)); done
+        g api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" -f query="
+          query FactsSlice(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) {
+            owner { login } defaultBranchRef { name } $sel } }" \
+          --jq '{owner: .data.repository.owner.login, def: .data.repository.defaultBranchRef.name,
+                 issues: [.data.repository | to_entries[] | select(.key | test("^i[0-9]+$")) | .value]}' >>"$T/pages"
+      done
+    fi
+    calls=$((calls + $(jq -s length "$T/pages")))
+    jq -s '[.[].issues[]]' "$T/pages" >"$T/issues"
+    def=$(jq -rs '.[0].def // empty' "$T/pages")
+    owner=$(jq -rs '.[0].owner // empty' "$T/pages")
+
+    # The rest of each long thread: one query a round, for every issue with another page.
+    while :; do
+      more=$(jq -r '.[] | select(.comments.pageInfo.hasNextPage) | "\(.number)\t\(.comments.pageInfo.endCursor)"' "$T/issues")
+      [[ -n $more ]] || break
+      decl="" sel="" vars=()
+      while IFS=$'\t' read -r n c; do
+        decl+=", \$c$n: String!" sel+=" i$n: issue(number: $n) { comments(first: 100, after: \$c$n) { $CMTS } }"
+        vars+=(-f "c$n=$c")
+      done <<<"$more"
+      g api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" "${vars[@]}" -f query="
+        query FactsComments(\$owner: String!, \$name: String!$decl) { repository(owner: \$owner, name: \$name) {$sel } }" \
+        --jq '[.data.repository | to_entries[] | {n: (.key[1:] | tonumber), c: .value.comments}]' >"$T/more"
+      calls=$((calls + 1))
+      jq --slurpfile m "$T/more" '
+        ($m[0] | map({key: (.n | tostring), value: .c}) | from_entries) as $add
+        | map(if $add[.number | tostring] then $add[.number | tostring] as $c
+              | .comments.nodes += $c.nodes | .comments.pageInfo = $c.pageInfo else . end)' "$T/issues" >"$T/issues2"
+      mv "$T/issues2" "$T/issues"
+    done
+
+    # Local facts, one git call each, whatever the number of issues. A stash isn't work on a branch.
+    git -C "$top" log --exclude=refs/stash --all --format='%H%x1f%cs%x1f%s%x1f%b%x1e' >"$T/log" 2>/dev/null || : >"$T/log"
+    : >"$T/main"
+    for ref in "refs/remotes/origin/$def" "refs/heads/$def"; do
+      if [[ -n $def ]] && git -C "$top" rev-parse -q --verify "$ref^{commit}" >/dev/null; then
+        git -C "$top" log "$ref" --format=%H >"$T/main"; break
+      fi
+    done
+    git -C "$top" for-each-ref --format='%(refname)%09%(committerdate:short)' refs/heads refs/remotes >"$T/refs"
+    git -C "$top" worktree list --porcelain >"$T/wt" 2>/dev/null || : >"$T/wt"
+    git -C "$top" -c core.quotepath=off ls-files -co --exclude-standard >"$T/files"
+    # FETCH_HEAD is per worktree, and any worktree's fetch updates the shared remote branches.
+    common=$(git -C "$top" rev-parse --git-common-dir); [[ $common == /* ]] || common=$top/$common
+    fetched=""
+    for f in "$(git -C "$top" rev-parse --git-path FETCH_HEAD)" "$common/FETCH_HEAD" "$common"/worktrees/*/FETCH_HEAD; do
+      [[ $f == /* ]] || f=$top/$f
+      [[ -f $f ]] || continue
+      t=$(date -r "$f" '+%Y-%m-%d %H:%M')
+      [[ $t < $fetched ]] || fetched=$t
+    done
+
+    FACTS_JQ='
+      def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
+      def uniq: to_entries | unique_by(.value) | sort_by(.key) | map(.value);   # first of each, in order
+      # Untrusted text, printable on one line: no control, format or line-separator characters
+      # (a bare CR or an escape sequence could forge a line), and cut to length.
+      def safe($n): gsub("[\\x{0}-\\x{1f}\\x{7f}-\\x{9f}\\p{Cf}\\p{Zl}\\p{Zp}]"; " ") | if length > $n then .[0:$n] + "…" else . end;
+      # Lines outside fenced code blocks, each cut to $n characters before any regex sees it.
+      def prose($n): [foreach (split("\n")[] | .[0:$n]) as $l ({fence: false, keep: null};
+          if ($l | test("^\\s*(```|~~~)")) then {fence: (.fence | not), keep: null}
+          elif .fence then {fence: true, keep: null} else {fence: false, keep: $l} end;
+          select(.keep != null) | .keep)];
+      # Numbers in a branch name that stand alone between /, - or _: skills/78-facts has 78, but
+      # release/v1.2.0 has none, and kit-122 has 122 but not 12. Bots name branches for versions.
+      def branch_nums: if test("^(dependabot|renovate)/") then []
+        else [scan("(?:^|[/_-])([0-9]+)(?=[/_-]|$)") | .[0] | tonumber] end;
+      # Paths named in backticks outside fenced blocks, that look like files or directories.
+      def path_cands:
+        # Split on backticks rather than scan with a regex: each match of a jq scan costs the
+        # length of the whole string, so a body full of names would take quadratic time.
+        [prose(65536)[] | split("`") | (if length % 2 == 0 then .[0:-1] else . end) as $s
+           | range(1; $s | length; 2) as $i | $s[$i] | select(length >= 1 and length <= 300) | trim
+           | sub("(:[0-9]+(-[0-9]+)?|#L[0-9]+(-L?[0-9]+)?)$"; "")
+           | select(test("^[A-Za-z0-9_.][A-Za-z0-9_.+@/-]*$") and (test("(^|/)\\.\\.(/|$)") | not)
+                    and (test("\\.[A-Za-z][A-Za-z0-9]{0,5}$") or endswith("/")))]
+        | uniq;'
+
+    # Ignored files the body names (.env, say) that exist in the checkout. git decides what's
+    # ignored, so a name that differs only in case from a tracked file isn't found on a
+    # case-insensitive disk either. A path through a symlink would stop check-ignore at that line.
+    jq -r "$FACTS_JQ"' .[] | .body // "" | path_cands[0:30][]' "$T/issues" | sort -u | while IFS= read -r p; do
+      d=$p; ok=1
+      while [[ $d == */* ]]; do d=${d%/*}; if [[ -L $top/$d ]]; then ok=0; break; fi; done
+      if [[ $ok -eq 1 ]]; then echo "$p"; fi
+    done >"$T/cands"
+    { git -C "$top" check-ignore --no-index --stdin <"$T/cands" 2>/dev/null || :; } | while IFS= read -r p; do
+      if [[ -n $p && -e $top/$p ]]; then echo "$p"; fi
+    done >"$T/disk"
+
+    jq -rn --arg repo "$REPO" --arg owner "$owner" --arg def "$def" --arg fetched "$fetched" --argjson calls "$calls" \
+      --arg mode "${want:+slice}" --arg project "$P_OWNER/$P_NUMBER" \
+      --slurpfile board "$T/board" --slurpfile issues "$T/issues" --rawfile log "$T/log" --rawfile main "$T/main" \
+      --rawfile refs "$T/refs" --rawfile wt "$T/wt" --rawfile files "$T/files" --rawfile disk "$T/disk" "$FACTS_JQ"'
+      def ref: if .repository.nameWithOwner == $repo then "#\(.number)" else "\(.repository.nameWithOwner)#\(.number)" end;
+      def trusted: .authorAssociation as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null;
+      def who: "\(.author.login // "ghost" | safe(40)) (\(.authorAssociation))";
+      # Lines with a dated Decision (…) outside code: fenced blocks and inline `code` are examples.
+      def decisions: [prose(1000)[] | select(gsub("`[^`]*`"; "")
+          | [match("Decision \\(([^)]{0,100})\\)"; "g") | .captures[0].string | select(test("[0-9]{4}-[0-9]{2}-[0-9]{2}"))] | length > 0)
+        | trim | safe(1000)];
+      def firstline: [prose(1000)[] | trim | select(. != "")][0] // "" | safe(200);
+      def plural($n; $w): "\($n) \($w)\(if $n == 1 then "" else "s" end)";
+
+      ($board | map(.items[])) as $items
+      | ($board[0].opts // []) as $opts
+      | def rank: .priority.name as $p
+          | if $p == null then ($opts | length) + 1 else ($opts | index($p)) // ($opts | length) end;
+        ([$items[] | select(.content.number and .content.repository.nameWithOwner == $repo)] | sort_by(rank)) as $cards
+      | ($cards | to_entries | map({key: (.value.content.number | tostring), value: (.value + {pos: .key})}) | from_entries) as $card
+      | $issues[0] as $all
+      | ($all | map(select($card[.number | tostring])) | sort_by($card[.number | tostring].pos)) as $on
+      | ($all | map(select($card[.number | tostring] | not)) | sort_by(.number)) as $off
+
+      # Commits mentioning #N or this repo#N, or merging a branch named for N, newest first.
+      | ($log | split("\u001e") | map(ltrimstr("\n") | split("\u001f") | select(length >= 3)
+          | {h: .[0], d: .[1], s: .[2], b: (.[3] // "")})) as $commits
+      | (reduce ($commits[] | . as $c | ((.s + "\n" + .b) | .[0:20000]) as $t
+          | ([($t | scan("(?<![A-Za-z0-9_./&-])#([0-9]+)(?![A-Za-z0-9_])") | .[0] | tonumber),
+              ($t | scan("([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)(?![A-Za-z0-9_])")
+                  | select(.[0] | ascii_downcase == ($repo | ascii_downcase)) | .[1] | tonumber),
+              (.s | (capture("^Merge pull request #[0-9]+ from [^/ ]+/(?<b>\\S+)")
+                     // capture("^Merge (remote-tracking )?branch \\x27(?<b>[^\\x27]+)\\x27"))
+                  | .b | sub("^origin/"; "") | branch_nums[])] | unique)[] | [., $c])
+          as [$n, $c] ({}; .[$n | tostring] += [$c])) as $mentions
+      | ($main | split("\n") | map(select(. != "") | {key: ., value: true}) | from_entries) as $onmain
+
+      | ($refs | split("\n") | map(select(. != "") | split("\t") | {ref: .[0], d: .[1]}
+          | if .ref | startswith("refs/heads/") then {name: .ref[11:], at: "local", d}
+            else (.ref[13:] | capture("^(?<r>[^/]+)/(?<n>.+)$")) as $m | {name: $m.n, at: $m.r, d} end)) as $branches
+      | ($wt | split("\n\n") | map(split("\n")
+          | {p: ((map(select(startswith("worktree ")))[0] // "")[9:]),
+             b: ((map(select(startswith("branch refs/heads/")))[0] // "")[18:])}
+          | select(.b != "") | {key: .b, value: .p}) | from_entries) as $wtof
+
+      # The checkout'"'"'s files, indexed once: by path, by file name, and every directory.
+      | ($files | split("\n") | map(select(. != ""))) as $fl
+      | (($fl + ($disk | split("\n"))) | map(select(. != "") | {key: ., value: true}) | from_entries) as $fset
+      | (reduce $fl[] as $f ({}; .[$f | split("/") | last] += [$f])) as $byname
+      | (reduce ($fl[] | split("/") | .[0:-1] | select(length > 0) | range(1; length + 1) as $k | .[0:$k] | join("/") + "/")
+           as $d ({}; .[$d] = true)) as $dirs
+      | def where_is: . as $p | ($p | rtrimstr("/") | split("/") | last) as $b
+          | if $fset[$p] or $dirs[$p] then $p
+            elif endswith("/") then
+              ([$dirs | keys[] | select(endswith("/" + $p))]) as $m
+              | if $m == [] then null else "\($p) (at \($m[0]))" end
+            else ([$byname[$b] // [] | .[] | select(endswith("/" + $p))]) as $m
+              | if $m == [] then null
+                else "\($p) (at \($m[0])\(if ($m | length) > 1 then ", +\(($m | length) - 1) more" else "" end))" end
+            end
+          | if . != null then .
+            # A bare name that matches nothing is likely not a file at all (console.log, example.com).
+            elif ($p | contains("/") | not) and ($p | test("\\.(md|markdown|txt|sh|bash|zsh|py|js|mjs|cjs|ts|tsx|jsx|json|ya?ml|toml|ini|cfg|conf|sql|css|scss|html?|go|rs|rb|java|kt|swift|c|h|cpp|hpp|cs|php|lua|tf|lock|xml|svg|png|jpe?g|gif|pdf|csv|env)$"; "i") | not) then empty
+            else ($byname[$b] // [])[0:2] as $same
+              | "\($p) MISSING\(if $same == [] then "" else " (same name: \($same | join(", ")))" end)" end;
+
+        def pr_line: .s as $s | .how as $how
+          | "\(.r) \($s) (\(if $how == "closes it" and $s == "closed" then "was to close it" else $how end)\(
+              if .trusted then "" else "; unverified: by \(.who)" end))";
+
+        def block: .number as $n | ($card[$n | tostring]) as $c | . as $i
+          # A body Decision line counts when the repo'"'"'s owner, a member or a collaborator wrote the
+          # issue, or the repo owner edited it last; anyone else can type one.
+          | ((trusted) or (.editor.login != null and .editor.login == $owner)) as $bodyok
+          | "#\($n) \(.title | safe(300))\(if .state == "CLOSED" then " (closed)" else "" end)",
+            "  card: \(if $c then "\($c.priority.name // "NO PRIORITY") · \($c.status.name // "NO STATUS")" else "not on the board" end) · milestone: \(.milestone.title // "backlog" | safe(100)) · updated \(.updatedAt[0:10])",
+            (.parent | select(.) | "  parent: \(ref) (\(.state | ascii_downcase))"),
+            (.subIssuesSummary | select(.total > 0) | "  sub-issues: \(.completed)/\(.total) done"),
+            ([.blockedBy.nodes[] | select(.state == "OPEN") | ref] | select(length > 0) | "  blocked by: \(join(", "))"),
+            ((.body // "") | decisions[] | if $bodyok then "  decision: body: \(.)"
+              else "  unverified decision: body by \($i | who)\(if $i.editor.login then ", last edited by \($i.editor.login | safe(40))" else "" end): \(.)" end),
+            (.comments.nodes[] | . as $m | (.body // "") | decisions[]
+              | "  \(if $m | trusted then "" else "unverified " end)decision: comment by \($m | who) \($m.createdAt[0:10]): \(.)"),
+            (.comments | select(.totalCount > 0) | (.nodes[-1] // null) as $l
+              | if $l == null then "  comments: \(.totalCount)" else
+                  ([$l.body | prose(1000)[] | trim | select(. != "")][0] // "" | safe(1000)) as $first
+                  | "  comments: \(.totalCount); latest \($l | who) \($l.createdAt[0:10]): \(
+                      if any($l.body | decisions[]; . == $first) then "its first line is the decision above" else $l.body | firstline end)" end),
+            "  prs: \(([.closedByPullRequestsReferences.nodes[] | {r: ref, s: (.state | ascii_downcase), how: "closes it", trusted: trusted, who: who}]
+                       + [.timelineItems.nodes[] | (.source // {}) | select(.number) | {r: ref, s: (.state | ascii_downcase), how: "mentions it", trusted: trusted, who: who}])
+                      | reduce .[] as $p ([]; if any(.[]; .r == $p.r) then . else . + [$p] end)
+                      | map(pr_line) | if . == [] then "none" else join(", ") end)",
+            "  branches: \(([.linkedBranches.nodes[].ref.name]) as $linked
+                | ([$branches[] | select(any(.name | branch_nums[]; . == $n))] | group_by(.name)
+                   | map({key: .[0].name, value: {at: map(.at), d: (map(.d) | max)}}) | from_entries) as $local
+                | ([$local | keys[]] + $linked | uniq)
+                | map(. as $b | [($local[$b].at // [] | sort_by(. != "local") | .[]),
+                                 (select(any($linked[]; . == $b)) | "linked on GitHub")] | join(", ") as $at
+                      | [$at, ($local[$b].d | select(.) | "last commit \(.)"), ($wtof[$b] | select(.) | "worktree \(.)")]
+                      | map(select(. != "")) | "\($b | safe(200)) (\(join("; ")))")
+                | if . == [] then "none" else join("; ") end)",
+            "  commits: \(($mentions[$n | tostring] // []) as $cs
+                | if $cs == [] then "none" else
+                    "\($cs | length)\(if $def != "" then " (\([$cs[] | select($onmain[.h])] | length) on \($def))" else "" end); newest: "
+                    + ($cs[0:3] | map("\(.h[0:7]) \(.d) \(.s | safe(200))") | join("; ")) end)",
+            ((.body // "") | path_cands | (.[0:30] | map(where_is)) + (if length > 30 then ["+\(length - 30) more not checked"] else [] end)
+              | select(length > 0) | "  paths: \(join("; "))"),
+            "";
+
+        "\($repo): \(if $mode == "slice" then plural($all | length; "issue") + " named" else plural($all | length; "open issue") end), \($on | length) on the board in plan'"'"'s order, then \($off | length) not on it.",
+        "Remote branches as of the last fetch\(if $fetched == "" then ": none recorded" else ", \($fetched)" end). Commits and branches are this checkout'"'"'s.",
+        "",
+        ($on[], $off[] | block),
+        ([$items[] | select(.content.number and .content.state == "OPEN") | .content.repository.nameWithOwner | select(. != $repo)]
+          | unique | select(length > 0 and $mode != "slice")
+          | "Also on the board, not covered: \(join(" ")). In each one'"'"'s checkout: ROADMAP_PROJECT=\($project) roadmap.sh facts"),
+        "roadmap.sh facts: \($calls) GitHub calls, no writes."'
     ;;
 
   milestones)

@@ -65,9 +65,17 @@ roadmap.sh plan          # open issues grouped by Priority (in the field's optio
                          # idle, comments, sub-issues, open blockers, PRs and branches; then issues not
                          # on the board
 roadmap.sh milestones    # goals in order, with open/closed counts
-roadmap.sh issues        # every open issue with its body
-gh issue view N --comments
+roadmap.sh issues [N…]   # every open issue with its body, or only the ones named
+roadmap.sh facts [N…]    # each open issue's grooming facts, in plan's order, then issues not on the
+                         # board: Decision lines (marked unverified unless the author is the owner,
+                         # a member or a collaborator), latest comment, parent, open blockers, PRs that close or
+                         # mention it, branches, commits, named paths marked MISSING; a few
+                         # queries in all, and no writes
+gh issue view N --comments   # an issue's whole thread, when its facts call for it
 ```
+`facts` makes one query per 100 cards for the board's order, one per 50 issues, and one per extra page of
+comments across every issue that has one. Its commits, branches and paths come from the
+checkout's git, and remote branches are as of the last fetch.
 Changing a field doesn't move a card, so an issue whose Priority just changed sits in its new
 group at its old card position until the owner drags it.
 
@@ -79,7 +87,9 @@ you run `roadmap.sh plan owner/repo` to check that repo too. Read another repo's
 `gh issue view N -R owner/repo --comments`: a bare `N` is this repo's issue. Milestones belong to
 one repo, so another repo's issues carry that repo's milestones, or none, never this repo's
 goals, and the Goals view can't group them under this repo's goals. `milestones`, `issues`,
-`set`, `claim`, `apply`, `block` and `sub` work on this repo's issues only.
+`facts`, `set`, `claim`, `apply`, `block` and `sub` work on this repo's issues only; `facts`
+names the other repos with open issues on the board, and the `ROADMAP_PROJECT=owner/number`
+that points it at this board when you run it in their checkouts.
 
 **New work comes up** (a bug, a follow-up, an idea mid-task): file an issue rather than doing
 it on the spot, unless the owner says otherwise. Folding it into the current change hides it

@@ -10,13 +10,33 @@
 # The board's cards, in position order, are S["board"]: "12" for this repo's issue (it needs an
 # item), "owner/repo#4" for S["foreign"]["owner/repo#4"] ({"state", "fields"}), "draft" for a draft.
 # S["project_fields"] replaces the Project's single-select fields and their options, in order.
-import json, os, subprocess, sys, time
+#   STUB_FAIL_QUERY=Op:k  the k-th request of GraphQL operation Op (FactsIssues, say) is refused with a
+#                         secondary-rate-limit message
+# roadmap.sh facts' queries (operations named Facts…) run through gql.py, which parses and validates
+# them against GitHub's schema; every request's operation name is appended to S["queries"]. Facts
+# reads these from S, besides each issue's state, milestone and fields:
+#   S["issues"][N]: "title", "body", "updated" (ISO time), "thread" (comments, oldest first:
+#     {"author": login or null for a deleted user, "assoc": "OWNER", "at": ISO time, "body"}),
+#     "parent" and "blockedBy" (issue refs: "12", or "owner/repo#4" for S["foreign"]), "subs" (refs),
+#     "branches" (branch names linked on GitHub), "mentions" (refs of issues it cross-references)
+#     "author", "assoc" and "editor" (the issue's author, its association, and who last edited the
+#     body; default o, OWNER and none)
+#   S["prs"]["118" or "owner/repo#5"]: {"state": OPEN, MERGED or CLOSED, "closes": [refs], "mentions": [refs],
+#     "author", "assoc" (default o, OWNER)}
+#   S["board"] may hold "pr:21", a pull request's card
+# S["requests"] counts the requests made to GitHub: one per gh call, one per page of --paginate.
+#   S["default_branch"]: {"name": "main"} (the default), or null for an empty repo
+import json, os, re, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True   # no __pycache__ in the checkout
+import gql
 
 state_path = os.environ["STUB_STATE"]
 S = json.load(open(state_path))
 args = sys.argv[1:]
 
 def save(): json.dump(S, open(state_path, "w"), indent=1)
+S["requests"] = S.get("requests", 0) + 1; save()
 
 def opt(name, default=None):
     if name in args:
@@ -35,7 +55,8 @@ def emit(obj):
     jq = opt("--jq") or opt("-q")
     s = json.dumps(obj)
     if jq:
-        r = subprocess.run(["jq", "-r", jq], input=s, capture_output=True, text=True)
+        # gh prints objects compact, one per line.
+        r = subprocess.run(["jq", "-rc", jq], input=s, capture_output=True, text=True)
         if r.returncode:
             sys.stderr.write(r.stderr); sys.exit(1)
         sys.stdout.write(r.stdout)
@@ -54,8 +75,9 @@ def card(ref):
         repo, n = REPO, ref; it = S["issues"][ref]
     fv = it.get("fields", {})
     days = it.get("idle", 0)
-    return {"priority": {"name": fv["Priority"]} if fv.get("Priority") else None,
-            "status": {"name": fv["Status"]} if fv.get("Status") else None,
+    # fieldValueByName is null for a field the Project doesn't have, whatever the card once held.
+    return {"priority": {"name": fv["Priority"]} if fv.get("Priority") and "Priority" in project_fields() else None,
+            "status": {"name": fv["Status"]} if fv.get("Status") and "Status" in project_fields() else None,
             "content": {"number": int(n), "title": title(ref), "state": it.get("state", "open").upper(),
                         "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400 - 60)),
                         "repository": {"nameWithOwner": repo}, "milestone": {"title": it["milestone"]} if it.get("milestone") else None,
@@ -102,6 +124,105 @@ def open_in(title):
     return sorted(int(n) for n, i in S["issues"].items()
                   if i.get("milestone") == title and i.get("state", "open") == "open")
 
+class Ctx:
+    # What gql.py resolves against: the stub's state, shaped as GitHub's objects.
+    S = S
+    def issue_obj(self, ref):
+        ref = str(ref)
+        if "#" in ref: repo, n = ref.split("#"); raw = S.get("foreign", {}).get(ref, {})
+        else: repo, n = REPO, ref; raw = S["issues"][ref]
+        ms = raw.get("milestone")
+        return {"__typename": "Issue", "number": int(n), "title": raw.get("title", title(ref)),
+                "state": raw.get("state", "open").upper(), "updatedAt": raw.get("updated", "2026-11-01T00:00:00Z"),
+                "body": raw.get("body", ""), "url": f"https://github.com/{repo}/issues/{n}",
+                "milestone": {"title": ms} if ms else None, "repo": repo, "raw": raw, "ref": ref}
+    def issue_ref(self, ref): return None if ref is None else self.issue_obj(ref)
+    def actor(self, login): return None if login is None else {"__typename": "User", "login": login}
+    def pr_obj(self, ref):
+        repo, n = ref.split("#") if "#" in ref else (REPO, ref)
+        p = S.get("prs", {}).get(ref, {"state": "OPEN"})
+        return {"__typename": "PullRequest", "number": int(n), "state": p["state"], "repo": repo,
+                "title": f"PR {ref}", "author": p.get("author", "o"), "assoc": p.get("assoc", "OWNER")}
+    def repository(self, a):
+        if f"{a.get('owner')}/{a.get('name')}" != REPO:
+            raise gql.GQLError(f"Could not resolve to a Repository with the name '{a.get('owner')}/{a.get('name')}'.")
+        return {"__typename": "Repository", "nameWithOwner": REPO}
+    def node(self, id_):
+        if id_ != PID: raise gql.GQLError(f"Could not resolve to a node with the global id of '{id_}'")
+        return {"__typename": "ProjectV2", "id": PID, "title": "R Roadmap"}
+    def repo_issues(self, a):
+        st = a.get("states") or ["OPEN", "CLOSED"]
+        st = [st] if isinstance(st, str) else st
+        out = [self.issue_obj(n) for n in sorted(S["issues"], key=int)
+               if not S["issues"][n].get("pr") and S["issues"][n].get("state", "open").upper() in st]
+        order = a.get("orderBy") or {"field": "CREATED_AT", "direction": "ASC"}
+        if order["field"] == "UPDATED_AT": out.sort(key=lambda i: i["updatedAt"])
+        return out[::-1] if order["direction"] == "DESC" else out
+    def issue_by_number(self, n):
+        it = S["issues"].get(str(n))
+        if it is None or it.get("pr"): raise gql.GQLError(f"Could not resolve to an Issue with the number of {n}.")
+        return self.issue_obj(str(n))
+    def subs(self, o):
+        refs = o["raw"].get("subs", [])
+        return {"total": len(refs), "completed": sum(self.issue_obj(r)["state"] == "CLOSED" for r in refs),
+                "percentCompleted": 0}
+    def closing_prs(self, o, a):
+        return [self.pr_obj(r) for r, p in S.get("prs", {}).items() if o["ref"] in p.get("closes", [])
+                and (a.get("includeClosedPrs") or p["state"] != "CLOSED")]
+    def timeline(self, o, a):
+        if a.get("itemTypes") and "CROSS_REFERENCED_EVENT" not in a["itemTypes"]: return []
+        ev = [{"__typename": "CrossReferencedEvent", "willCloseTarget": o["ref"] in p.get("closes", []) and p["state"] == "OPEN",
+               "source": self.pr_obj(r)} for r, p in S.get("prs", {}).items()
+              if o["ref"] in p.get("closes", []) + p.get("mentions", [])]
+        ev += [{"__typename": "CrossReferencedEvent", "willCloseTarget": False, "source": self.issue_obj(m)}
+               for m, i in S["issues"].items() if o["ref"] in i.get("mentions", [])]
+        return ev
+    def comments(self, o): return o["raw"].get("thread", [])
+    def project_fields(self):
+        return [{"__typename": "ProjectV2Field", "name": "Title"}] + [
+            {"__typename": "ProjectV2SingleSelectField", "name": f, "options": [{"name": x} for x in os_]}
+            for f, os_ in project_fields().items()]
+    def project_items(self, a):
+        out = []
+        for r in S.get("board", []):
+            if r == "draft": out.append({"type": "DRAFT_ISSUE", "content": {"__typename": "DraftIssue", "title": "draft"}, "_f": {}}); continue
+            if r.startswith("pr:"): out.append({"type": "PULL_REQUEST", "content": self.pr_obj(r[3:]), "_f": {}}); continue
+            raw = S["foreign"][r] if "#" in r else S["issues"][r]
+            out.append({"type": "ISSUE", "content": self.issue_obj(r), "_f": raw.get("fields", {})})
+        order = a.get("orderBy") or {"field": "POSITION", "direction": "ASC"}
+        return out[::-1] if order["direction"] == "DESC" else out
+    def field_value(self, o, name):
+        v = o["_f"].get(name) if name in project_fields() else None
+        return {"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": v} if v else None
+
+def facts_query():
+    # One request per page, as gh --paginate sends them: it follows the first pageInfo in each response.
+    f = fields_kv("-f"); F = fields_kv("-F")
+    q = f.pop("query")
+    variables = dict(f)
+    for k, v in F.items():
+        variables[k] = int(v) if re.fullmatch(r"-?[0-9]+", v) else {"true": True, "false": False, "null": None}.get(v, v)
+    op = re.search(r"\bquery\s+(\w+)", q).group(1)
+    if "--paginate" in args and not re.search(r"\$endCursor\s*:", q):
+        # gh needs the query to take $endCursor; without it every page is the first, for ever.
+        sys.stderr.write("stub: --paginate on a query that doesn't declare $endCursor\n"); sys.exit(2)
+    first = True
+    while True:
+        if not first: S["requests"] += 1
+        first = False
+        S.setdefault("queries", []).append(op); save()
+        if os.environ.get("STUB_FAIL_QUERY") == f"{op}:{S['queries'].count(op)}":
+            sys.stderr.write("HTTP 403: You have exceeded a secondary rate limit.\n"); sys.exit(1)
+        resp = gql.run(q, variables, Ctx())
+        if "errors" in resp:
+            # gh prints the response as it came, ignoring --jq, and the messages on stderr.
+            print(json.dumps(resp))
+            sys.stderr.write("gh: " + "\n".join(e["message"] for e in resp["errors"]) + "\n"); sys.exit(1)
+        emit(resp)
+        pi = gql.first_page_info(resp)
+        if "--paginate" not in args or not pi or not pi["hasNextPage"]: break
+        variables["endCursor"] = pi["endCursor"]
+
 if args[:2] == ["repo", "view"]:
     if "projectsV2" in args:
         emit({"projectsV2": {"Nodes": [{"closed": False, "title": "R Roadmap", "id": PID, "url": "u", "number": 1,
@@ -135,7 +256,14 @@ elif args[:2] == ["project", "item-edit"]:
 elif args[:2] == ["issue", "list"]:
     repo = opt("-R")
     if repo == REPO:
-        out = [{"number": int(n), "title": title(n)} for n, i in sorted(S["issues"].items(), key=lambda x: int(x[0]))
+        # Only the --json fields asked for, as gh returns them.
+        want = (opt("--json") or "number,title").split(",")
+        out = [{k: v for k, v in {"number": int(n), "title": i.get("title", title(n)), "body": i.get("body", ""),
+                                  "labels": [{"name": l} for l in i.get("labels", [])],
+                                  "milestone": {"title": i["milestone"]} if i.get("milestone") else None,
+                                  "updatedAt": i.get("updated", "2026-11-01T00:00:00Z"),
+                                  "comments": [{"body": c["body"]} for c in i.get("thread", [])]}.items() if k in want}
+               for n, i in sorted(S["issues"].items(), key=lambda x: int(x[0]))
                if not i.get("pr") and i.get("state", "open") == "open"]
     else:
         out = [{"number": int(r.split("#")[1]), "title": title(r)} for r, i in S.get("foreign", {}).items()
@@ -147,6 +275,8 @@ elif args[0] == "api":
     f = fields_kv("-f"); F = fields_kv("-F")
     if path == "rate_limit":
         emit({"resources": {"graphql": {"remaining": 0, "limit": 5000, "reset": 0}, "core": {"remaining": 0, "limit": 5000, "reset": 0}}})
+    elif path == "graphql" and re.search(r"\bquery\s+Facts", f.get("query", "")):
+        facts_query()
     elif path == "graphql" and "id" in F:
         # plan's board query; gh --paginate applies --jq to each page in turn. GitHub fails the whole
         # query when field(name:) names a field the Project doesn't have.
