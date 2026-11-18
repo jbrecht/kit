@@ -34,6 +34,8 @@ The extension may fill in these headings:
 
 Keep the plan in your reply. It goes on the issue only if it changes the issue's goal.
 
+**Triage for a bug bash.** When `kit:bug-bash` briefs you to triage the open bugs, its brief replaces the grooming ingest and report: read only the bugs it asks for, verify each against the code, and reply in the groups and batch the brief asks for, without Priority proposals or new issues. A security, data-loss or billing problem you come across is still raised, as grooming says; give a security problem's details to the person you're working for, not in an issue draft.
+
 **Product context.** The repo's `CLAUDE.md` Roadmap section owns the standing priorities; don't restate them. The extension adds what only this product has: its key journeys, its settled decisions, where new issues come from, and, under *Files to read*, the sources of truth for verifying against reality.
 
 **GitHub rate limits.** Follow the skill's "GitHub rate limits" rule without exception. Every session on the account shares one limit, so one careless burst locks them all out.
