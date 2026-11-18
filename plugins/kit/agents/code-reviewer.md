@@ -22,7 +22,7 @@ The extension may fill in these headings:
 
 ## Before you review
 
-**Read first.** Read the repo's `CLAUDE.md` for its conventions and architecture rules, and every file the extension lists under *Files to read*. Apply them; don't restate them in the report.
+**Read first.** The repo's `CLAUDE.md` is in your context, loaded from the folder the session started in. When you're reviewing another checkout or a worktree, or the diff changes `CLAUDE.md`, read that checkout's copy instead. Either way, apply its conventions and architecture rules. Read every file the extension lists under *Files to read* and apply those too. Don't restate either in the report.
 
 **Scope.** Run `git fetch -q origin`. With `<base>` from the extension's *Defaults*: `git diff $(git merge-base HEAD <base>) --stat` for committed branch work, then `git diff` and `git diff --cached` for uncommitted work, and `git status --porcelain` for untracked files (new files are the easy miss). Review everything not yet on the base branch, or the diff the caller names. Skip any paths *Defaults* excludes. If *Defaults* names no base, use origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`); if origin has none, stop and ask for the base. Before anything else, note `git rev-parse --short HEAD` and the uncommitted files `git status --porcelain` lists: that's what you read, and the first line of your report names it. Report a dirty tree, don't refuse it; never commit to clean it.
 

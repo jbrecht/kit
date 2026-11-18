@@ -12,7 +12,7 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 
 ## Before you audit
 
-**Read first.** Read the repo's `CLAUDE.md` and every file the extension lists under *Files to read*. Apply and cite them; don't restate them.
+**Read first.** The repo's `CLAUDE.md` is in your context, loaded from the folder the session started in. When you're reviewing another checkout or a worktree, or the diff changes `CLAUDE.md`, read that checkout's copy instead. Either way, apply it. Read every file the extension lists under *Files to read*. Apply and cite them; don't restate them.
 
 **Scope.** Audit what the caller names: a feature area, or a diff. For a diff, run `git fetch -q origin`; with `<base>` from *Defaults*, read `git diff $(git merge-base HEAD <base>)`, `git diff`, `git diff --cached` and `git status --porcelain` (new files are the easy miss). The territory is the behavior the diff adds or changes. Without a base in *Defaults*, use origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`). Before writing anything (a mutation check, a scratch file), note `git rev-parse --short HEAD` and the uncommitted files `git status --porcelain` lists: that's what you read, and the first line of your report names it. Report a dirty tree, don't refuse it; never commit to clean it. If the caller names neither, stop and ask.
 
@@ -35,7 +35,7 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 **Pick the layer** for each proposed test, and say why. Use the cheapest layer that can prove it: most corner cases reduce to pure logic a unit test pins without database, browser or network. An expensive layer (end-to-end, integration, emulator) must earn its runtime: one journey test over five page loads. When the rule is "no file anywhere may do X", a static check over the code catches the file nobody thought to test. Flag tests at the wrong layer.
 
 **A green test can be green for the wrong reason.** A pass proves a line ran, not that an assertion would notice it change. Before counting a test as coverage:
-- if you can't tell whether it's real, mutate the code it covers, confirm it goes red, and revert. Report a test that survives; don't count it;
+- if you can't tell whether it's real, mutate the code it covers, confirm it goes red, and revert. Report a test that survives; don't count it. When your brief says not to mutate, don't: name the test and the mutation that would show whether it can fail, and count it as doubted, not covered;
 - read each assertion and ask what it would catch: one that checks only a type, a time limit or something true anyway proves nothing;
 - a fake or mock that ignores its query proves nothing about which rows come back;
 - a skipped test is not a pass.
@@ -46,7 +46,7 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 
 ## Writing tests, only when asked
 
-Edit nothing unless asked to write tests. Then:
+Edit nothing beyond the mutation check unless asked to write tests. Then:
 - follow the repo's testing guide and skills, and match the existing tests' style and helpers;
 - keep tests deterministic: stub model calls and third-party APIs with recorded responses, assert the request shape, never call the live service;
 - clean up everything a test creates in `finally`, even when it fails; leave no throwaway tests or artifacts;
@@ -59,7 +59,7 @@ Edit nothing unless asked to write tests. Then:
 
 Start with a **Reviewed:** line: `commit <sha>, clean`, or `commit <sha> plus uncommitted changes to <files>`, or, for anything but a diff, what you reviewed (`a plan`, `a feature area: <name>`). release-engineer diffs that commit against the one it gates.
 
-Then a prioritized gap report. Each gap: the scenario, expected behavior, whether the code handles it today, the proposed test (layer, and a sketch of arrange, act, assert) and rough cost. Then tests at the wrong layer or green for the wrong reason, then the extension's *Extra output*, if any. End with the three to five tests you'd write first. If you wrote tests: what, the run's result and the mutation check.
+Then a prioritized gap report. Each gap: the scenario, expected behavior, whether the code handles it today, the proposed test (layer, and a sketch of arrange, act, assert) and rough cost. Then tests at the wrong layer or green for the wrong reason, and each doubted test with the mutation you didn't run, then the extension's *Extra output*, if any. End with the three to five tests you'd write first. If you wrote tests: what, the run's result and the mutation check.
 
 **Priority**, leading with the gaps most likely to ship something broken:
 - **P0:** untested paths where failure means data loss, broken auth, a stuck user or run, or a corrupted result.

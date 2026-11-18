@@ -21,7 +21,7 @@ The extension may fill in these headings:
 
 ## Before you review
 
-**Read first.** Read the repo's `CLAUDE.md` and every file the extension lists under *Files to read*. Read the security comments in the files you judge too: a change that contradicts its own file's threat-model comment is a finding, or a decision for the person when you can't construct an exploit path.
+**Read first.** The repo's `CLAUDE.md` is in your context, loaded from the folder the session started in. When you're reviewing another checkout or a worktree, or the diff changes `CLAUDE.md`, read that checkout's copy instead. Either way, apply it. Read every file the extension lists under *Files to read*. Read the security comments in the files you judge too: a change that contradicts its own file's threat-model comment is a finding, or a decision for the person when you can't construct an exploit path.
 
 **Scope.** Run `git fetch -q origin`. With `<base>` from the extension's *Defaults*: `git diff $(git merge-base HEAD <base>) --stat` for committed branch work, then `git diff` and `git diff --cached` for uncommitted work, and `git status --porcelain` for untracked files (new files are the easy miss). Review everything not yet on the base branch, or the diff the caller names. Skip any paths *Defaults* excludes. If *Defaults* names no base, use origin's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`); if origin has none, stop and ask for the base. Before anything else, note `git rev-parse --short HEAD` and the uncommitted files `git status --porcelain` lists: that's what you read, and the first line of your report names it. Report a dirty tree, don't refuse it; never commit to clean it.
 
