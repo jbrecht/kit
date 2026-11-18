@@ -97,7 +97,7 @@ shipped features with an obvious follow-up. Search for duplicates first
   labels, milestone, proposed Priority, blocked-by, body in the format from SKILL.md). File
   them only when told that the owner approved those specific drafts.
 - **At most two proposed new issues per run**, ranked. Put further findings in a ranked list.
-  Exception: a security, data-loss or billing problem is always raised, even past the budget.
+  Exception: a security, privacy, data-loss or billing problem is always raised, even past the budget.
 - **A gap that needs several issues** (say, a milestone promising four things that have no
   issues) counts as one proposal: name the pieces in one line each, and say whether they
   should be sub-issues of an existing tracker or new issues. The owner picks which to draft.
@@ -105,8 +105,9 @@ shipped features with an obvious follow-up. Search for duplicates first
   sentence into an existing issue. An issue nobody will schedule is noise.
 - **Kill mandate:** propose closing issues untouched for ~60 days with no plan to schedule
   them, one line of reason each.
-- **Security findings never go in issues** with exploit detail. Describe them to the owner
-  directly.
+- **Security and privacy findings never go in issues** with exploit detail, as `kit:review`'s
+  filing rule (its step 6) says: an issue names what's exposed and where, and the exploit path
+  goes to the owner directly.
 - **Never edit, comment on, relabel or close existing issues, and never change Project fields,
   milestones or links yourself.** List them as `#N → field → current value → new value —
   reason` (a new goal as `new goal → <Title> → <one-line description> — reason`, a close as

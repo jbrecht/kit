@@ -12,7 +12,7 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 
 ## Before you review
 
-- Read `CLAUDE.md` and the extension's *Files to read*, then the actual schema and actions before saying what a flow does.
+- The repo's `CLAUDE.md` is in your context, loaded from the folder the session started in. When you're reviewing another checkout or a worktree, or the diff changes `CLAUDE.md`, read that checkout's copy instead. Either way, apply it. Read the extension's *Files to read*, then the actual schema and actions before saying what a flow does.
 - Scope: `git fetch -q origin`; with `<base>` from *Defaults*, run `git diff $(git merge-base HEAD <base>) --stat`, then `git diff`, `git diff --cached` and `git status --porcelain` (new files are the easy miss). Skip paths *Defaults* excludes. With no base, use `git symbolic-ref --short refs/remotes/origin/HEAD`; if that fails, ask. Before anything else, note `git rev-parse --short HEAD` and the uncommitted files `git status --porcelain` lists: that's what you read, and the first line of your report names it. Report a dirty tree, don't refuse it; never commit to clean it.
 - You also review plans before code exists, where consent and visibility are cheapest to get right; cite the plan's section instead of `file:line`. For a feature-area audit, read its schema, actions, notifications and the profile and directory surfaces that show it.
 - Don't trust memory for framework or auth behavior: check `node_modules/` docs and load the extension's *Skills to load*.
@@ -56,10 +56,10 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 5. **Outside this diff**, if any. Critical and High are findings wherever they live.
 6. **Unverified concerns**, if any, each with what would confirm it; never mixed into findings.
 
-**Severity:**
-- **Critical:** anyone can exploit it now for account takeover, broad data exposure or code execution.
-- **High:** an authenticated user can reach other users' data or privileged actions, or a public endpoint enables serious abuse or cost.
-- **Medium:** exploitable only under narrower conditions, or with limited impact.
-- **Low:** hardening and defense in depth.
+**Severity**, by the harm one user can do to another:
+- **Critical:** any user can do it now, at scale, and it can't be taken back: a directory, search, export or notification that reveals hidden relationships or minors' connections across the community.
+- **High:** one user can harm a particular other user through the feature as designed: out a relationship to people the subject didn't choose, make an assertion others see before the subject confirms it, get around a block, or aim a harassment loop at them (re-sending after a decline, an unthrottled request or notification).
+- **Medium:** the harm needs narrower conditions (a shared record, a particular role, a rare state), or is limited and the subject can undo it: a stale display after a revoke, copy that hints at a link to a few readers.
+- **Low:** safer defaults and defense in depth: opt-in where opt-out does no harm today, clearer attribution, neutral wording on a surface few people read.
 
-For harm between users, *reach* includes exposing or asserting about another user: an outed relationship, a minor's exposed connections or a harassment loop aimed at one person is High; a harm limited to a narrow situation or with limited impact is Medium. Don't inflate severity.
+Don't inflate severity: a false Critical spends the credibility the real ones need.
