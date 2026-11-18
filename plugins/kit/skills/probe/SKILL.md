@@ -5,12 +5,15 @@ description: Checks that a kit skill can include the repo's skill extension from
 
 # kit probe skill
 
-This skill loaded. kit skills include the repo's extension from `.claude/kit/skills/<name>.md`; this one's appears between the markers below, or nothing does if the repo has none.
+This skill loaded. kit skills include the repo's extension from `.claude/kit/skills/<name>.md` under the extension root, the git top level of the session's working directory. This one's appears between the markers below. When the repo has none, only Claude Code's note that the command printed nothing appears there.
+
+Extension root: !`git rev-parse --show-toplevel 2>/dev/null || pwd`
 
 --- start of repo extension ---
-!`cat "${CLAUDE_PROJECT_DIR}/.claude/kit/skills/probe.md" 2>/dev/null || true`
+!`cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/kit/skills/probe.md" 2>/dev/null || true`
 --- end of repo extension ---
 
 Report to the person you're working for, quoting exactly:
-1. Whether text appears between the markers above, and its first line if so.
-2. Whether `.claude/kit/skills/probe.md` exists in the repo. If it does and nothing appeared above, the include failed: say so.
+1. The extension root above.
+2. Whether extension text appears between the markers above, and its first line if so.
+3. Whether `.claude/kit/skills/probe.md` exists under that root. If it does and no extension text appeared above, the include failed: say so.

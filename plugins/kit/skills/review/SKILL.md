@@ -10,7 +10,7 @@ Most changes need one reviewer or none. Each extra reviewer and each extra round
 ## The repo's routing table
 
 --- start of repo extension ---
-!`cat "${CLAUDE_PROJECT_DIR}/.claude/kit/skills/review.md" 2>/dev/null || true`
+!`cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/kit/skills/review.md" 2>/dev/null || true`
 --- end of repo extension ---
 
 A repo's extension may have two headings:

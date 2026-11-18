@@ -10,7 +10,7 @@ A bug bash finds the open bugs that are quick fixes and ships the ones the perso
 ## The repo's settings
 
 --- start of repo extension ---
-!`cat "${CLAUDE_PROJECT_DIR}/.claude/kit/skills/bug-bash.md" 2>/dev/null || true`
+!`cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/kit/skills/bug-bash.md" 2>/dev/null || true`
 --- end of repo extension ---
 
 A repo's extension may have three headings: `## Label` (the label that marks a bug, when it isn't `bug`), `## Quick fix` (what counts as quick here, and areas that never are) and `## Batch cap` (the largest batch, when it isn't the default below). On those the extension wins. It can't remove the stop for the person's pick.

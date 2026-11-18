@@ -11,7 +11,7 @@ These steps are the strong default for taking an issue to a reviewed PR: a playb
 ## The repo's gates
 
 --- start of repo extension ---
-!`cat "${CLAUDE_PROJECT_DIR}/.claude/kit/skills/do-issue.md" 2>/dev/null || true`
+!`cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/kit/skills/do-issue.md" 2>/dev/null || true`
 --- end of repo extension ---
 
 A repo's extension may have six headings: `## Planning` (which issues get a harder validity check, and any cap on how many go in one batch), `## Pre-code review` (which reviewers read the plan, and when), `## Implementing` (skills to load while writing the code), `## Ship gate` (what runs instead of, or beside, `kit:release-engineer`), `## Pull request` (the branch PRs target when it isn't the default, labels, CI facts, how to mark a PR that opens early) and `## Filing` (a cap on new issues per PR).
