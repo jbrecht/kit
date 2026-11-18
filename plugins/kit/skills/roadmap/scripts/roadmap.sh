@@ -212,9 +212,10 @@ case "$cmd" in
     trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; s=${s%"${s##*[![:space:]]}"}; printf %s "$s"; }
     lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
 
-    # One entry per change: kind (goal, field, milestone, close), issue, field, value when read,
-    # new value, extra (a goal's description or a close's comment), line number in the file.
-    K=() N=() F=() OLD=() NEW=() X=() LNO=() FID=() OID=()
+    # One entry per change: kind (newgoal, goal, field, milestone, close), issue, field, value when
+    # read, new value, extra (a new goal's description or a close's comment), the goal a goal line
+    # closes or reopens, line number in the file.
+    K=() N=() F=() OLD=() NEW=() X=() G=() LNO=() FID=() OID=() CMS=() CST=() OUTS=()
     lno=0
     while IFS= read -r line || [[ -n $line ]]; do
       lno=$((lno + 1)); line=${line%$'\r'}
@@ -225,9 +226,16 @@ case "$cmd" in
       cols+=("$(trim "$rest")")
       nc=${#cols[@]}
       while [[ $nc -gt 1 && -z ${cols[$((nc - 1))]} ]]; do unset "cols[$((nc - 1))]"; nc=$((nc - 1)); done
+      title=""
       if [[ ${cols[0]} == new-goal ]]; then
         [[ $nc -le 3 && -n ${cols[1]:-} ]] || die "line $lno: expected new-goal<TAB>title[<TAB>description]"
-        K+=(goal) N+=("") F+=("") OLD+=("") NEW+=("${cols[1]}") X+=("${cols[2]:-}")
+        K+=(newgoal) N+=("") F+=("") OLD+=("") NEW+=("${cols[1]}") X+=("${cols[2]:-}")
+      elif [[ ${cols[0]} == goal ]]; then
+        [[ $nc -eq 4 && -n ${cols[1]} ]] || die "line $lno: expected goal<TAB>title<TAB>current<TAB>new (open or closed)"
+        title=${cols[1]} old=$(lower "${cols[2]}") new=$(lower "${cols[3]}")
+        [[ ($old == open || $old == closed) && ($new == open || $new == closed) ]] \
+          || die "line $lno: a goal is open or closed, not \"${cols[2]}\" → \"${cols[3]}\""
+        K+=(goal) N+=("") F+=(state) OLD+=("$old") NEW+=("$new") X+=("")
       elif [[ ${cols[0]} =~ ^#?[0-9]+$ ]]; then
         [[ $nc -ge 4 && $nc -le 5 ]] || die "line $lno: expected issue<TAB>field<TAB>current<TAB>new"
         n=${cols[0]#\#} fld=$(lower "${cols[1]}") old=${cols[2]} new=${cols[3]}
@@ -252,9 +260,9 @@ case "$cmd" in
         [[ $nc -eq 4 || $kind == close ]] || die "line $lno: only a close line takes a fifth column (its comment)"
         K+=("$kind") N+=("$n") F+=("$fld") OLD+=("$old") NEW+=("$new") X+=("${cols[4]:-}")
       else
-        die "line $lno: not new-goal or an issue number of $REPO (apply works on this repo's issues only): $line"
+        die "line $lno: not new-goal, goal or an issue number of $REPO (apply works on this repo's issues only): $line"
       fi
-      LNO+=("$lno") FID+=("") OID+=("")
+      G+=("$title") LNO+=("$lno") FID+=("") OID+=("") CMS+=("") CST+=("") OUTS+=("")
     done <"$file"
     count=${#K[@]}
     [[ $count -gt 0 ]] || die "no changes in $file"
@@ -265,19 +273,26 @@ case "$cmd" in
     goal_in_file() {
       local j
       for ((j = 0; j < count; j++)); do
-        if [[ ${K[$j]} == goal && ${NEW[$j]} == "$1" ]]; then return 0; fi
+        if [[ ${K[$j]} == newgoal && ${NEW[$j]} == "$1" ]]; then return 0; fi
       done
       return 1
     }
     fields=""
     for ((i = 0; i < count; i++)); do
       for ((j = 0; j < i; j++)); do
-        if [[ ${K[$i]} == goal && ${K[$j]} == goal && ${NEW[$i]} == "${NEW[$j]}" ]] \
-          || [[ ${K[$i]} != goal && ${N[$i]} == "${N[$j]}" && $(lower "${F[$i]}") == $(lower "${F[$j]}") ]]; then
+        if [[ ${K[$i]} == newgoal && ${K[$j]} == newgoal && ${NEW[$i]} == "${NEW[$j]}" ]] \
+          || [[ ${K[$i]} == goal && ${K[$j]} == goal && ${G[$i]} == "${G[$j]}" ]] \
+          || [[ -n ${N[$i]} && ${N[$i]} == "${N[$j]}" && $(lower "${F[$i]}") == $(lower "${F[$j]}") ]]; then
           die "line ${LNO[$i]} repeats line ${LNO[$j]}"
         fi
       done
       case ${K[$i]} in
+        goal)
+          if [[ -z $(ms_number "${G[$i]}") ]]; then
+            ! goal_in_file "${G[$i]}" \
+              || die "line ${LNO[$i]}: goal \"${G[$i]}\" is created by a new-goal line in this file, and a new goal starts open"
+            die "line ${LNO[$i]}: no goal \"${G[$i]}\". If it was renamed or deleted since the list was read, read the board again."
+          fi ;;
         milestone)
           # roadmap.sh plan prints an issue without a milestone as "backlog", unless a goal has that
           # name or this file creates one.
@@ -290,7 +305,7 @@ case "$cmd" in
             || die "line ${LNO[$i]}: no milestone \"$old\", the current value. If it was renamed or deleted since the list was read, read the board again."
           if [[ $new == none || -n $(ms_number "$new") ]]; then known=1; fi
           for ((j = 0; j < count; j++)); do
-            if [[ ${K[$j]} == goal && ${NEW[$j]} == "$new" ]]; then known=1; fi
+            if [[ ${K[$j]} == newgoal && ${NEW[$j]} == "$new" ]]; then known=1; fi
           done
           [[ $known -eq 1 ]] || die "line ${LNO[$i]}: no milestone \"$new\", and no new-goal line creates it" ;;
         field)
@@ -311,18 +326,29 @@ case "$cmd" in
       esac
     done
 
-    # CUR, the value now (and for a Project field, URL and ITEM, the issue's card or "-").
+    # CUR, the value now (and for a Project field, URL and ITEM, the issue's card or "-"). An
+    # issue's milestone or close line also sets CMS and CST, its milestone and state; a line that
+    # closes an open goal sets GOPEN, the issues and PRs still open in it.
     read_current() {
       local i=$1 out is_pr ms st reason
       case ${K[$i]} in
-        goal)
+        newgoal)
           MS=$(g api "repos/$REPO/milestones?state=all&per_page=100") || return 1
           CUR=none; [[ -z $(ms_number "${NEW[$i]}") ]] || CUR=${NEW[$i]} ;;
+        goal)
+          MS=$(g api "repos/$REPO/milestones?state=all&per_page=100") || return 1
+          CUR=$(jq -r --arg t "${G[$i]}" '[.[] | select(.title == $t) | .state][0] // "gone"' <<<"$MS")
+          GOPEN=""
+          if [[ $CUR == open && ${NEW[$i]} == closed ]]; then
+            GOPEN=$(g api "repos/$REPO/issues?milestone=$(ms_number "${G[$i]}")&state=open&per_page=100" \
+              --jq '[.[].number | tostring] | join(" ")') || return 1
+          fi ;;
         milestone|close)
           out=$(g api "repos/$REPO/issues/${N[$i]}" \
             --jq '[(.pull_request != null), (.milestone.title // "none"), .state, (.state_reason // "completed")] | @tsv') || return 1
           IFS=$'\t' read -r is_pr ms st reason <<<"$out"
           [[ $is_pr == false ]] || die "line ${LNO[$i]}: #${N[$i]} is a pull request, not an issue"
+          CMS[i]=$ms CST[i]=$st
           if [[ ${K[$i]} == milestone ]]; then CUR=$ms
           elif [[ $st == open ]]; then CUR=open
           else CUR=${reason//_/ }; fi ;;
@@ -338,34 +364,100 @@ case "$cmd" in
       esac
     }
 
-    # OUT (done, moved or change) and W, the writes it takes.
+    # Issue numbers as "#3 #12", in order.
+    refs() { tr ' ' '\n' <<<"$1" | sed '/^$/d' | sort -n | sed 's/^/#/' | paste -sd ' ' -; }
+
+    # For --check: the issues and PRs that would still be open in goal $1 once this file's issue
+    # lines have run. Those open in it now, less the ones the file moves out or closes, plus the
+    # ones it moves in or reopens. Reads OUTS, so it runs after every issue line is classified.
+    predict_open() {
+      local t=$1 n j k ms st touched=" " left=""
+      for ((j = 0; j < count; j++)); do
+        if [[ (${K[$j]} == milestone || ${K[$j]} == close) && $touched != *" ${N[$j]} "* ]]; then touched+="${N[$j]} "; fi
+      done
+      for n in $GOPEN; do [[ $touched == *" $n "* ]] || left+=" $n"; done
+      for n in $touched; do
+        ms="" st=""
+        for ((j = 0; j < count; j++)); do
+          [[ ${N[$j]} == "$n" && (${K[$j]} == milestone || ${K[$j]} == close) ]] || continue
+          [[ -n $ms ]] || ms=${CMS[$j]} st=${CST[$j]}
+        done
+        for ((k = 0; k < count; k++)); do
+          [[ ${N[$k]} == "$n" && ${OUTS[$k]} == change ]] || continue
+          case ${K[$k]} in
+            milestone) ms=${NEW[$k]} ;;
+            close) if [[ ${NEW[$k]} == open ]]; then st=open; else st=closed; fi ;;
+          esac
+        done
+        [[ $ms != "$t" || $st != open ]] || left+=" $n"
+      done
+      printf %s "$left"
+    }
+
+    # OUT (done, moved, held or change) and W, the writes it takes. BYBOARD is a value the board's
+    # own workflow set on a card this run added; HELD, what's still open in a goal the line closes.
     classify() {
       local i=$1
-      OUT=change W=1
+      OUT=change W=1 BYBOARD="" HELD=""
       if [[ $CUR == "${NEW[$i]}" ]]; then OUT=done W=0
-      elif [[ ${K[$i]} != goal && $CUR != "${OLD[$i]}" ]]; then OUT=moved W=0
+      # The card was off the board when the list was read, so the field was empty, and nobody else
+      # has had time to set it: the "item added" workflow did, when this run added the card.
+      elif [[ ${K[$i]} == field && ${OLD[$i]} == none && $CUR != none && $added == *" ${N[$i]} "* ]]; then BYBOARD=$CUR
+      elif [[ ${K[$i]} != newgoal && $CUR != "${OLD[$i]}" ]]; then OUT=moved W=0
       elif [[ ${K[$i]} == field && $ITEM == - ]]; then W=2          # add the card, then set the field
-      elif [[ ${K[$i]} == close && -n ${X[$i]} ]]; then W=2; fi     # close, then comment
+      elif [[ ${K[$i]} == close && -n ${X[$i]} ]]; then W=2         # close, then comment
+      elif [[ ${K[$i]} == goal && ${NEW[$i]} == closed ]]; then
+        if [[ $running -eq 1 ]]; then HELD=$GOPEN; else HELD=$(predict_open "${G[$i]}"); fi
+        if [[ -n ${HELD// /} ]]; then OUT=held W=0 HELD=$(refs "$HELD"); fi
+      fi
     }
 
     describe() {
-      if [[ ${K[$1]} == goal ]]; then printf 'line %s  new goal "%s"' "${LNO[$1]}" "${NEW[$1]}"
-      else printf 'line %s  #%s %s: %s → %s' "${LNO[$1]}" "${N[$1]}" "${F[$1]}" "${OLD[$1]}" "${NEW[$1]}"; fi
+      case ${K[$1]} in
+        newgoal) printf 'line %s  new goal "%s"' "${LNO[$1]}" "${NEW[$1]}" ;;
+        goal) printf 'line %s  goal "%s": %s → %s' "${LNO[$1]}" "${G[$1]}" "${OLD[$1]}" "${NEW[$1]}" ;;
+        *) printf 'line %s  #%s %s: %s → %s' "${LNO[$1]}" "${N[$1]}" "${F[$1]}" "${OLD[$1]}" "${NEW[$1]}" ;;
+      esac
+    }
+
+    # New goals first, so the lines that use them find them; then goals reopened, so issues can
+    # move into them; then issue lines in file order; then goals closed, once the issues they
+    # empty have moved. --check reports in the same order.
+    order=()
+    for ((i = 0; i < count; i++)); do [[ ${K[$i]} != newgoal ]] || order+=("$i"); done
+    for ((i = 0; i < count; i++)); do [[ ${K[$i]} != goal || ${NEW[$i]} != open ]] || order+=("$i"); done
+    for ((i = 0; i < count; i++)); do [[ -z ${N[$i]} ]] || order+=("$i"); done
+    for ((i = 0; i < count; i++)); do [[ ${K[$i]} != goal || ${NEW[$i]} != closed ]] || order+=("$i"); done
+
+    report_moved() {
+      local m
+      if [[ ${#moved[@]} -gt 0 ]]; then
+        echo "Moved since the list was read, so not applied; ask the owner about these:"
+        for m in "${moved[@]}"; do echo "  $m"; done
+      fi
+      if [[ ${#held[@]} -gt 0 ]]; then
+        echo "Goals not closed, because issues or PRs are still open in them; ask the owner about these:"
+        for m in "${held[@]}"; do echo "  $m"; done
+      fi
     }
 
     # carded lists the off-board issues whose card add is already counted: a run adds it once.
-    total=0 goals=0 carded=" "
-    for ((i = 0; i < count; i++)); do
+    # added lists the issues whose card the real run has added.
+    total=0 goals=0 carded=" " added=" " running=0 moved=() held=()
+    for ((p = 0; p < count; p++)); do
+      i=${order[$p]}
       read_current "$i" || exit 1
       classify "$i"
+      OUTS[i]=$OUT
       if [[ ${K[$i]} == field && $ITEM == - && $OUT == change ]]; then
         if [[ $carded == *" ${N[$i]} "* ]]; then W=1; else carded+="${N[$i]} "; fi
       fi
       case $OUT in
         done) note="already done" ;;
-        moved) note="moved: it's now $CUR" ;;
+        moved) note="moved: it's now $CUR"; moved+=("$(describe "$i") (now $CUR)") ;;
+        held) note="will be skipped: $HELD would still be open in it"; held+=("$(describe "$i") ($HELD still open)") ;;
         change) note="will change"; [[ $W -eq 1 ]] || note+=" ($W writes)"
-                [[ ${K[$i]} != goal ]] || goals=$((goals + 1)) ;;
+                [[ ${K[$i]} != newgoal ]] || goals=$((goals + 1)) ;;
       esac
       echo "$(describe "$i")   $note"
       total=$((total + W))
@@ -376,12 +468,8 @@ case "$cmd" in
     fi
     echo "Writes: $total"
     [[ $check -eq 0 ]] || exit 0
-    [[ $total -gt 0 ]] || { echo "Nothing to write."; exit 0; }
-
-    # New goals first, so the lines that use them find them; then the rest in file order.
-    order=()
-    for ((i = 0; i < count; i++)); do [[ ${K[$i]} != goal ]] || order+=("$i"); done
-    for ((i = 0; i < count; i++)); do [[ ${K[$i]} == goal ]] || order+=("$i"); done
+    [[ $total -gt 0 ]] || { echo "Nothing to write."; report_moved; exit 0; }
+    running=1
 
     wrote=0
     # The pause before a line comes ahead of its re-read, so the read is as fresh as it can be.
@@ -397,12 +485,15 @@ case "$cmd" in
     write_line() {
       local i=$1 n=${N[$1]} num args
       case ${K[$i]} in
-        goal)
+        newgoal)
           args=(-f title="${NEW[$i]}"); [[ -z ${X[$i]} ]] || args+=(-f description="${X[$i]}")
           wpause; (g api "repos/$REPO/milestones" "${args[@]}" >/dev/null) || return 1 ;;
+        goal)
+          wpause; (g api -X PATCH "repos/$REPO/milestones/$(ms_number "${G[$i]}")" -f state="${NEW[$i]}" >/dev/null) || return 1 ;;
         field)
           if [[ $ITEM == - ]]; then
             wpause; ITEM=$(g project item-add "$P_NUMBER" --owner "$P_OWNER" --url "$URL" --format json --jq .id) || return 1
+            added+="$n "
           fi
           args=(--single-select-option-id "${OID[$i]}"); [[ ${NEW[$i]} != none ]] || args=(--clear)
           wpause; (g project item-edit --id "$ITEM" --project-id "$P_ID" --field-id "${FID[$i]}" "${args[@]}" >/dev/null) || return 1 ;;
@@ -432,24 +523,24 @@ case "$cmd" in
     }
 
     stop() {
-      local p
+      local p j warned=" "
       echo "Stopped. Not applied:"
       for ((p = $1; p < count; p++)); do echo "  $(describe "${order[$p]}")"; done
       report_moved
+      # A rerun can't tell the board's workflow from a person, so say which lines it may misreport.
+      for ((p = $1; p < count; p++)); do
+        j=${order[$p]}
+        if [[ ${K[$j]} == field && ${OLD[$j]} == none && $added == *" ${N[$j]} "* && $warned != *" ${N[$j]} "* ]]; then
+          warned+="${N[$j]} "
+          echo "This run added #${N[$j]}'s card, and the board's own workflow may have set a field on it (Status to Todo, say). If a rerun shows a line for #${N[$j]} as moved to that value, the board moved it, not a person."
+        fi
+      done
       echo "Once the error above is dealt with (for a refusal, once roadmap.sh limit says GitHub accepts calls), rerun the same file: lines already applied count as done, so nothing is written twice."
       exit 1
     }
 
-    report_moved() {
-      local m
-      if [[ ${#moved[@]} -gt 0 ]]; then
-        echo "Moved since the list was read, so not applied; ask the owner about these:"
-        for m in "${moved[@]}"; do echo "  $m"; done
-      fi
-    }
-
     echo
-    applied=0 already=0 moved=()
+    applied=0 already=0 moved=() held=()
     for ((p = 0; p < count; p++)); do
       i=${order[$p]}
       # Read again just before writing: someone may have changed it since the check.
@@ -460,17 +551,21 @@ case "$cmd" in
       case $OUT in
         done) echo "$(describe "$i")   already done"; already=$((already + 1)) ;;
         moved) echo "$(describe "$i")   moved: it's now $CUR, skipped"; moved+=("$(describe "$i") (now $CUR)") ;;
+        held) echo "$(describe "$i")   skipped: $HELD still open in it"; held+=("$(describe "$i") ($HELD still open)") ;;
         change)
           CLOSED=0
           if ! write_line "$i"; then
             if [[ $CLOSED -eq 1 ]]; then p=$((p + 1)); fi   # closed, only the comment failed
             stop "$p"
           fi
-          echo "$(describe "$i")   applied"; applied=$((applied + 1)) ;;
+          note=applied; [[ -z $BYBOARD ]] || note+=" (the board set it to $BYBOARD when this run added the card)"
+          echo "$(describe "$i")   $note"; applied=$((applied + 1)) ;;
       esac
     done
     echo
-    echo "Applied $applied, already done $already, moved ${#moved[@]}."
+    summary="Applied $applied, already done $already, moved ${#moved[@]}"
+    [[ ${#held[@]} -eq 0 ]] || summary+=", goals not closed ${#held[@]}"
+    echo "$summary."
     report_moved
     ;;
 

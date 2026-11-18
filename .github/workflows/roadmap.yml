@@ -1,0 +1,28 @@
+name: Roadmap script
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - plugins/kit/skills/roadmap/scripts/**
+      - tests/roadmap/**
+      - .github/workflows/roadmap.yml
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    # macOS for its bash 3.2 and BSD tools; Linux for bash 5 and the GNU tools.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run the roadmap.sh scenarios
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then /bin/bash tests/roadmap/run.sh; else bash tests/roadmap/run.sh; fi

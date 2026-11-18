@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+# Stub gh for testing roadmap.sh offline. State in $STUB_STATE (JSON), writes logged to $STUB_LOG.
+#   STUB_FAIL_AT=k        the k-th write is refused with a secondary-rate-limit message
+#   STUB_ON_WRITE=k:JSON  before the k-th write, apply {"issue":N,"field":F,"value":V} (someone else's edit)
+#   STUB_ITEM_ADDED=F=V   the board's "item added" workflow: adding a card sets field F to V
+#                         (default Status=Todo, as on the template board; empty turns it off)
+import json, os, subprocess, sys, time
+
+state_path = os.environ["STUB_STATE"]
+S = json.load(open(state_path))
+args = sys.argv[1:]
+
+def save(): json.dump(S, open(state_path, "w"), indent=1)
+
+def opt(name, default=None):
+    if name in args:
+        return args[args.index(name) + 1]
+    return default
+
+def fields_kv(flag):
+    out = {}
+    for i, a in enumerate(args):
+        if a == flag:
+            k, v = args[i + 1].split("=", 1)
+            out[k] = v
+    return out
+
+def emit(obj):
+    jq = opt("--jq") or opt("-q")
+    s = json.dumps(obj)
+    if jq:
+        r = subprocess.run(["jq", "-r", jq], input=s, capture_output=True, text=True)
+        if r.returncode:
+            sys.stderr.write(r.stderr); sys.exit(1)
+        sys.stdout.write(r.stdout)
+    else:
+        print(s)
+
+def write(desc):
+    S["writes"] = S.get("writes", 0) + 1
+    k = S["writes"]
+    hook = os.environ.get("STUB_ON_WRITE", "")
+    if hook and int(hook.split(":", 1)[0]) == k:
+        h = json.loads(hook.split(":", 1)[1])
+        iss = S["issues"][str(h["issue"])]
+        if h["field"] in ("milestone", "state"): iss[h["field"]] = h["value"]
+        else: iss["fields"][h["field"]] = h["value"]
+    if os.environ.get("STUB_FAIL_AT") and int(os.environ["STUB_FAIL_AT"]) == k:
+        save()
+        sys.stderr.write("HTTP 403: You have exceeded a secondary rate limit.\n"); sys.exit(1)
+    with open(os.environ["STUB_LOG"], "a") as f:
+        f.write(f"{time.time():.2f} {desc}\n")
+
+REPO = "o/r"; PID = "PVT_1"
+FIELDS = {"Status": ["Todo", "In Progress", "Done"], "Priority": ["Now", "Next", "Later"]}
+
+def fid(name): return "F_" + name
+def oid(field, o): return f"O_{field}_{o}"
+
+def open_in(title):
+    # Open issues and PRs in a milestone, as GitHub counts open_issues.
+    return sorted(int(n) for n, i in S["issues"].items()
+                  if i.get("milestone") == title and i.get("state", "open") == "open")
+
+if args[:2] == ["repo", "view"]:
+    if "projectsV2" in args:
+        emit({"projectsV2": {"Nodes": [{"closed": False, "title": "R Roadmap", "id": PID, "url": "u", "number": 1,
+                                         "resourcePath": "/users/o/projects/1"}]}})
+    else:
+        emit({"nameWithOwner": REPO})
+elif args[:2] == ["project", "field-list"]:
+    fl = [{"name": "Title", "id": "F_T", "type": "ProjectV2Field"}, {"name": "Milestone", "id": "F_M", "type": "ProjectV2Field"}]
+    for f, os_ in FIELDS.items():
+        fl.append({"name": f, "id": fid(f), "type": "ProjectV2SingleSelectField",
+                   "options": [{"name": o, "id": oid(f, o)} for o in os_]})
+    emit({"fields": fl})
+elif args[:2] == ["project", "item-add"]:
+    n = opt("--url").rsplit("/", 1)[1]
+    write(f"item-add #{n}")
+    S["issues"][n]["item"] = "I_" + n
+    added = os.environ.get("STUB_ITEM_ADDED", "Status=Todo")
+    if added:
+        k, v = added.split("=", 1); S["issues"][n]["fields"][k] = v
+    save(); emit({"id": "I_" + n})
+elif args[:2] == ["project", "item-edit"]:
+    item = opt("--id"); n = item[2:]; f = opt("--field-id")[2:]
+    if "--clear" in args:
+        write(f"item-edit #{n} {f} clear"); S["issues"][n]["fields"].pop(f, None)
+    else:
+        o = opt("--single-select-option-id").split("_", 2)[2]
+        write(f"item-edit #{n} {f}={o}"); S["issues"][n]["fields"][f] = o
+    save()
+elif args[0] == "api":
+    path = next(a for a in args[1:] if a.startswith("repos/") or a in ("graphql", "rate_limit"))
+    method = opt("-X") or ("POST" if ("-f" in args or "-F" in args) and path != "graphql" else "GET")
+    f = fields_kv("-f"); F = fields_kv("-F")
+    if path == "rate_limit":
+        emit({"resources": {"graphql": {"remaining": 0, "limit": 5000, "reset": 0}, "core": {"remaining": 0, "limit": 5000, "reset": 0}}})
+    elif path == "graphql":
+        n = F["n"]; iss = S["issues"].get(n)
+        if iss is None or iss.get("pr"):
+            sys.stderr.write(f"GraphQL: Could not resolve to an Issue with the number of {n}.\n"); sys.exit(1)
+        nodes = []
+        if iss.get("item"):
+            v = iss["fields"].get(f["f"])
+            nodes.append({"id": iss["item"], "project": {"id": PID}, "fieldValueByName": {"name": v} if v else None})
+        emit({"data": {"repository": {"issue": {"url": f"https://github.com/{REPO}/issues/{n}", "projectItems": {"nodes": nodes}}}}})
+    elif path.startswith(f"repos/{REPO}/milestones"):
+        if method == "GET":
+            emit([dict(m, state=m.get("state", "open"), open_issues=len(open_in(m["title"]))) for m in S["milestones"]])
+        elif method == "PATCH":
+            num = int(path.split("/")[4]); m = next(m for m in S["milestones"] if m["number"] == num)
+            write(f"goal {m['title']!r} state={f['state']}"); m["state"] = f["state"]
+            save(); emit({})
+        else:
+            write(f"milestone create {f['title']!r} {f.get('description','')!r}")
+            S["milestones"].append({"number": max([m["number"] for m in S["milestones"]] + [0]) + 1, "title": f["title"]})
+            save(); emit({})
+    elif path.startswith(f"repos/{REPO}/issues?"):
+        q = dict(p.split("=", 1) for p in path.split("?", 1)[1].split("&"))
+        assert q.get("state") == "open", path
+        title = next(m["title"] for m in S["milestones"] if str(m["number"]) == q["milestone"])
+        emit([{"number": n} for n in open_in(title)])
+    elif path.startswith(f"repos/{REPO}/issues/"):
+        parts = path.split("/"); n = parts[4]
+        iss = S["issues"][n]
+        if len(parts) == 6 and parts[5] == "comments":
+            write(f"comment #{n} {f['body']!r}"); iss.setdefault("comments", []).append(f["body"]); save(); emit({})
+        elif method == "PATCH":
+            if "milestone" in F:
+                v = F["milestone"]
+                title = None if v == "null" else next(m["title"] for m in S["milestones"] if str(m["number"]) == v)
+                write(f"milestone #{n} = {title}"); iss["milestone"] = title
+            else:
+                write(f"state #{n} = {f['state']} {f.get('state_reason')}"); iss["state"] = f["state"]; iss["state_reason"] = f.get("state_reason")
+            save(); emit({})
+        else:
+            ms = iss.get("milestone")
+            emit({"pull_request": {} if iss.get("pr") else None, "milestone": {"title": ms} if ms else None,
+                  "state": iss.get("state", "open"), "state_reason": iss.get("state_reason")})
+    else:
+        sys.stderr.write(f"stub: unhandled api {args}\n"); sys.exit(2)
+else:
+    sys.stderr.write(f"stub: unhandled {args}\n"); sys.exit(2)

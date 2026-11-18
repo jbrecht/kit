@@ -41,7 +41,9 @@ so propose **changes** to them, each with a reason, rather than a fresh ranking.
 - open issues missing a Priority or milestone (another repo's issue can only take that repo's
   milestones; don't flag one whose repo has none), or not on the board at all,
 - Now items that are blocked,
-- milestones whose remaining issues no longer add up to the goal.
+- milestones whose remaining issues no longer add up to the goal,
+- open goals with no open issues left, or none once your proposals have moved or closed them:
+  propose closing them in the same list.
 
 Bucket open issues into **Now / Next / Later / Propose close**, one line of rationale each:
 user value, dependency order, risk or cost. Call out chains ("#8 needs the storage work in
@@ -77,7 +79,8 @@ shipped features with an obvious follow-up. Search for duplicates first
 - **Never edit, comment on, relabel or close existing issues, and never change Project fields,
   milestones or links yourself.** List them as `#N → field → current value → new value —
   reason` (a new goal as `new goal → <Title> → <one-line description> — reason`, a close as
-  `#N → close → open → not planned — reason`), so the main session can apply them once the
+  `#N → close → open → not planned — reason`, closing a goal as `goal → <Title> → open →
+  closed — reason`), so the main session can apply them once the
   owner approves. The current value is what you read during the ingest, or `none`.
 
 ## Applying approved changes
@@ -86,7 +89,8 @@ Once the owner approves (all of the list, or the lines they name), the main sess
 approved lines to a change file and applies them with `roadmap.sh apply`, as SKILL.md
 describes: `--check` first, then the real run. Report the lines it lists as **moved** to the
 owner rather than reapplying them: someone changed that value after you read it, so the
-proposal was made against an old board. For a close, the proposal's rationale goes in the
+proposal was made against an old board. Report a goal it lists as not closed the same way:
+issues or PRs are still open in it. For a close, the proposal's rationale goes in the
 line's comment column.
 
 ## Decisions report

@@ -45,8 +45,9 @@ new issues proposed by agents. Agents may:
 - record blocked-by links and sub-issues that the owner has agreed to.
 
 Agents propose, but don't make, changes to Priority, milestones, card order, or closing
-issues. Write proposals as `#N → field → current value → new value — reason`, and a new goal
-as `new goal → <Title> → <one-line description> — reason`, so the owner can approve them in one
+issues and goals. Write proposals as `#N → field → current value → new value — reason`, a new
+goal as `new goal → <Title> → <one-line description> — reason`, and closing a goal as
+`goal → <Title> → open → closed — reason` (reopening one, `closed → open`), so the owner can approve them in one
 pass and the approved list becomes `roadmap.sh apply`'s change file line for line. This keeps
 the owner in charge of sequence, which is the point of the whole system.
 
@@ -122,6 +123,7 @@ new-goal	Sessions coordinate	One-line description of the goal
 15	Priority	none	Now
 18	milestone	Second wave	Sessions coordinate
 20	close	open	not planned	Superseded by #12: the fix landed there.
+goal	kit proven	open	closed
 ```
 - An issue line is the issue, the field, the value it had when the list was read, and the new
   value. The field is a single-select field on the Project (Priority, Status), `milestone`, or
@@ -133,14 +135,26 @@ new-goal	Sessions coordinate	One-line description of the goal
 - A `new-goal` line creates a milestone. New goals come last, after every existing goal, since
   a milestone's number is its place in the order; to put one earlier, the owner reorders the
   goals by hand.
+- A `goal` line closes an existing goal (`open` → `closed`) or reopens one (`closed` →
+  `open`), by title. A close runs after every issue line, so the issues it empties have
+  already moved. If issues or PRs are still open in the goal then, the run leaves it open and
+  lists it at the end for the owner; `--check` says which ones the file would leave there. A
+  reopen runs straight after the new goals, before the issue lines, so lines that move issues
+  into the goal find it open.
 
 ```bash
-roadmap.sh apply changes.tsv --check   # reads only: each line will change, is already done, or has moved
-roadmap.sh apply changes.tsv           # the same check, then new goals first and the rest in file order
+roadmap.sh apply changes.tsv --check   # reads only: each line will change, is already done, or has moved;
+                                       #   a goal close may be skipped, with issues still open in it
+roadmap.sh apply changes.tsv           # the same check, then new goals, reopened goals, issue lines in
+                                       #   file order, and closed goals last
 ```
 Just before each write, `apply` reads the field again. A line whose value is no longer the one
 in the file has **moved**: someone changed it since the list was read. It skips that line and
-lists it at the end, for the owner to look at again. A line that already has its new value
+lists it at the end, for the owner to look at again. The exception is a card this run added:
+the board's own "item added" workflow may set a field on it (Status to Todo, say), so a value
+that appears there counts as the board's, the approved value is written over it, and the
+output says so. `--check` can't know what the workflow sets, so its write count is an upper
+bound for files that add cards. A line that already has its new value
 counts as done, so after a refusal you rerun the same file and nothing is written twice. It
 stops at the first refusal, prints the reset times and lists the lines it didn't apply. It
 can't change card order; the owner drags cards on the board. On a Project whose workflows

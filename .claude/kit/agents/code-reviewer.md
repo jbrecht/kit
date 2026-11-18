@@ -8,6 +8,7 @@ kit is a Claude Code plugin marketplace (`jbrecht`) with one plugin, `kit`: agen
   - `.github/scripts/check-catalog.sh` when the diff touches `.claude-plugin/marketplace.json`.
   - `bash -n` on each changed `.sh` file, and `shellcheck` on it if installed.
   - `python3 -I plugins/kit/skills/pdf-check/scripts/selftest.py` when the diff touches `plugins/kit/skills/pdf-check/scripts/`.
+  - `/bin/bash tests/roadmap/run.sh` when the diff touches `plugins/kit/skills/roadmap/scripts/` or `tests/roadmap/`. It takes about a minute. A change to `roadmap.sh` that adds no scenario is a finding.
 
 ## Docs
 - `CHANGELOG.md`: a change under `plugins/` adds to the next release's entry, with what changed, what happened before, and its "Extension headings:" line. Flag a diff under `plugins/` that leaves it alone, and an entry whose semver bump doesn't match `CLAUDE.md` › Releases.
