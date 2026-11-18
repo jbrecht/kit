@@ -12,18 +12,19 @@
 # S["project_fields"] replaces the Project's single-select fields and their options, in order.
 #   STUB_FAIL_QUERY=Op:k  the k-th request of GraphQL operation Op (FactsIssues, say) is refused with a
 #                         secondary-rate-limit message
-# roadmap.sh facts' queries (operations named Facts…) run through gql.py, which parses and validates
-# them against GitHub's schema; every request's operation name is appended to S["queries"]. Facts
-# reads these from S, besides each issue's state, milestone and fields:
+# roadmap.sh facts' queries (operations named Facts…) and issues' (Issues) run through gql.py, which
+# parses and validates them against GitHub's schema; every request's operation name is appended to
+# S["queries"]. They read these from S, besides each issue's state, milestone and fields:
 #   S["issues"][N]: "title", "body", "updated" (ISO time), "thread" (comments, oldest first:
 #     {"author": login or null for a deleted user, "assoc": "OWNER", "at": ISO time, "body"}),
 #     "parent" and "blockedBy" (issue refs: "12", or "owner/repo#4" for S["foreign"]), "subs" (refs),
 #     "branches" (branch names linked on GitHub), "mentions" (refs of issues it cross-references)
 #     "author", "assoc" and "editor" (the issue's author, its association, and who last edited the
-#     body; default o, OWNER and none)
+#     body; default o, OWNER and none), "labels" (names)
 #   S["prs"]["118" or "owner/repo#5"]: {"state": OPEN, MERGED or CLOSED, "closes": [refs], "mentions": [refs],
-#     "author", "assoc" (default o, OWNER)}
+#     "author", "assoc" (default o, OWNER)}; plan's cards show the open and merged ones that close an issue
 #   S["board"] may hold "pr:21", a pull request's card
+# gh issue list --json comments returns at most 100 of an issue's comments, as gh does.
 # S["requests"] counts the requests made to GitHub: one per gh call, one per page of --paginate.
 #   S["default_branch"]: {"name": "main"} (the default), or null for an empty repo
 import json, os, re, subprocess, sys, time
@@ -65,6 +66,17 @@ def emit(obj):
 
 def title(ref): return f"Issue {ref}"
 
+def closing(ref):
+    # The open or merged PRs that close an issue, as closedByPullRequestsReferences(includeClosedPrs: false) lists them.
+    out = []
+    for r, p in S.get("prs", {}).items():
+        if ref in p.get("closes", []) and p["state"] != "CLOSED":
+            repo, n = r.split("#") if "#" in r else (REPO, r)
+            out.append({"number": int(n), "repository": {"nameWithOwner": repo},
+                        "author": {"login": p.get("author", "o")} if p.get("author", "o") else None,
+                        "authorAssociation": p.get("assoc", "OWNER")})
+    return out
+
 def card(ref):
     # One board item as plan's query returns it.
     if ref == "draft":
@@ -82,7 +94,7 @@ def card(ref):
                         "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400 - 60)),
                         "repository": {"nameWithOwner": repo}, "milestone": {"title": it["milestone"]} if it.get("milestone") else None,
                         "labels": {"nodes": []}, "comments": {"totalCount": 0}, "subIssuesSummary": {"total": 0, "completed": 0},
-                        "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"nodes": []}}}
+                        "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"nodes": closing(ref)}}}
 
 def board_pages():
     nodes = [card(r) for r in S.get("board", [])]
@@ -262,7 +274,7 @@ elif args[:2] == ["issue", "list"]:
                                   "labels": [{"name": l} for l in i.get("labels", [])],
                                   "milestone": {"title": i["milestone"]} if i.get("milestone") else None,
                                   "updatedAt": i.get("updated", "2026-11-01T00:00:00Z"),
-                                  "comments": [{"body": c["body"]} for c in i.get("thread", [])]}.items() if k in want}
+                                  "comments": [{"body": c["body"]} for c in i.get("thread", [])[:100]]}.items() if k in want}
                for n, i in sorted(S["issues"].items(), key=lambda x: int(x[0]))
                if not i.get("pr") and i.get("state", "open") == "open"]
     else:
@@ -275,7 +287,7 @@ elif args[0] == "api":
     f = fields_kv("-f"); F = fields_kv("-F")
     if path == "rate_limit":
         emit({"resources": {"graphql": {"remaining": 0, "limit": 5000, "reset": 0}, "core": {"remaining": 0, "limit": 5000, "reset": 0}}})
-    elif path == "graphql" and re.search(r"\bquery\s+Facts", f.get("query", "")):
+    elif path == "graphql" and re.search(r"\bquery\s+(Facts\w*|Issues)\b", f.get("query", "")):
         facts_query()
     elif path == "graphql" and "id" in F:
         # plan's board query; gh --paginate applies --jq to each page in turn. GitHub fails the whole

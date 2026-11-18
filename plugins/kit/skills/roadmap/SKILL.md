@@ -62,8 +62,8 @@ refuses a call, it prints `gh`'s own error and the rate-limit reset time.
 ```bash
 roadmap.sh plan          # open issues grouped by Priority (in the field's option order, then none),
                          # in card order within each group: Priority, Status, milestone, labels, days
-                         # idle, comments, sub-issues, open blockers, PRs and branches; then issues not
-                         # on the board
+                         # idle, comments, sub-issues, open blockers, PRs (an outsider's marked unverified)
+                         # and branches; then issues not on the board
 roadmap.sh milestones    # goals in order, with open/closed counts
 roadmap.sh issues [N…]   # every open issue with its body, or only the ones named
 roadmap.sh facts [N…]    # each open issue's grooming facts, in plan's order, then issues not on the

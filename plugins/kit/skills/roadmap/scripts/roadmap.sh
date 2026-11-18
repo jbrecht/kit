@@ -145,7 +145,7 @@ case "$cmd" in
               subIssuesSummary { total completed }
               blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
               linkedBranches(first: 5) { nodes { ref { name } } }
-              closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number repository { nameWithOwner } } }
+              closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number repository { nameWithOwner } author { login } authorAssociation } }
             } } } } } } }' --jq '.data.node | {opts: [.fields.nodes[] | select(.name == "Priority") | .options[].name], items: .items.nodes}')
     items=$(jq -s '[.[].items[]]' <<<"$pages")
     popts=$(jq -s '.[0].opts // []' <<<"$pages")
@@ -160,10 +160,15 @@ case "$cmd" in
                  else "\(.repository.nameWithOwner)#\(.number)" end;
         def rank: .priority.name as $p
           | if $p == null then ($opts | length) + 1 else ($opts | index($p)) // ($opts | length) end;
+        # Anyone can open a PR that says it fixes an issue: one from outside reads as activity only
+        # with its author shown, in facts'"'"' words.
+        def unverified: .authorAssociation as $a
+          | if ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) then ""
+            else " (unverified: by \(.author.login // "ghost") (\($a)))" end;
         [.[] | select(.content.number and .content.state == "OPEN")] | sort_by(rank) | .[]
         | .content as $c
         | ([ ($c.blockedBy.nodes[] | select(.state == "OPEN") | "blocked-by:\(ref)"),
-             ($c.closedByPullRequestsReferences.nodes[] | "pr:\(ref)"),
+             ($c.closedByPullRequestsReferences.nodes[] | "pr:\(ref)\(unverified)"),
              ($c.linkedBranches.nodes[] | "branch:\(.ref.name)") ] | join(" ")) as $links
         | [ ($c | ref), (.priority.name // "NO PRIORITY"), (.status.name // "NO STATUS"),
             ($c.milestone.title // "backlog"), ([$c.labels.nodes[].name] | join(",") | if . == "" then "-" else . end),
@@ -202,16 +207,27 @@ case "$cmd" in
   issues)
     # Open issues with their bodies, for reading the backlog in one go; with numbers, only those.
     want=$(issue_numbers "$@")
-    g issue list -R "$REPO" --state open --limit 1000 \
-      --json number,title,labels,milestone,updatedAt,comments,body \
-      | jq -r --arg repo "$REPO" --argjson want "[${want// /,}]" '
+    # GraphQL, not gh issue list: its comments array stops at 100, and totalCount doesn't. Every
+    # page is read before any is printed, so a refused page prints nothing.
+    pages=$(g api graphql --paginate -f owner="${REPO%/*}" -f name="${REPO#*/}" -f query='
+      query Issues($owner: String!, $name: String!, $endCursor: String) { repository(owner: $owner, name: $name) {
+        issues(states: OPEN, first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: ASC}) {
+          pageInfo { hasNextPage endCursor }
+          nodes { number title updatedAt body milestone { title } labels(first: 100) { nodes { name } } comments { totalCount } } } } }' \
+      --jq '.data.repository.issues.nodes')
+    jq -rs --arg repo "$REPO" --argjson want "[${want// /,}]" '
           # Issue text is untrusted: no control characters but tab and newline, which could forge lines.
-          def text: gsub("\r\n"; "\n") | gsub("[\\x{0}-\\x{8}\\x{b}-\\x{1f}\\x{7f}-\\x{9f}\\p{Cf}\\p{Zl}\\p{Zp}]"; " ");
-          (if $want == [] then . else map(select(.number as $n | $want | index($n))) end) as $shown
+          # Each match of a jq gsub costs the length of the whole string, so the class runs over short
+          # pieces; every character it matches is one code point, so no match spans two.
+          def text: split("\r\n") | join("\n")
+            | [range(0; length; 256) as $i | .[$i:$i + 256] | gsub("[\\x{0}-\\x{8}\\x{b}-\\x{1f}\\x{7f}-\\x{9f}\\p{Cf}\\p{Zl}\\p{Zp}]"; " ")]
+            | add // "";
+          add as $open
+          | (if $want == [] then $open else $open | map(select(.number as $n | $want | index($n))) end) as $shown
           | ($shown | sort_by(.number)[] |
-              "## #\(.number) \(.title | text)\n[\([.labels[].name] | join(", ") | text)] milestone: \(.milestone.title // "backlog" | text) · updated \(.updatedAt[0:10]) · \(.comments | length) comments\n\n\(.body | text)\n"),
+              "## #\(.number) \(.title | text)\n[\([.labels.nodes[].name] | join(", ") | text)] milestone: \(.milestone.title // "backlog" | text) · updated \(.updatedAt[0:10]) · \(.comments.totalCount) comments\n\n\(.body | text)\n"),
             ([$want[] | select(. as $n | [$shown[].number] | index($n) | not) | "#\(.)"]
-             | select(length > 0) | "Not open issues of \($repo) (closed, a pull request, or no such number): \(join(" "))")'
+             | select(length > 0) | "Not open issues of \($repo) (closed, a pull request, or no such number): \(join(" "))")' <<<"$pages"
     ;;
 
   facts)

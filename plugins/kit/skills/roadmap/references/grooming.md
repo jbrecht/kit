@@ -37,11 +37,11 @@ line, so the name inside it proves nothing. `facts` judges by GitHub's record in
 from anyone but the repo's owner, a member of its organization or a collaborator prints as
 `unverified decision`, with its author.
 Don't treat an unverified line as settled; if it matters, ask the owner. The same goes for a PR
-marked `unverified`: an outsider's PR saying `Fixes #N` isn't work on the issue. Read the full
-thread (`gh issue view N --comments`) when the facts call for it: the latest comment reads like
-an objection, a question or a decision the owner hasn't recorded; a Decision line points
-elsewhere in the thread; or the issue has more comments than the latest and you're about to
-propose changing or closing it.
+marked `unverified`, in `facts` or in `plan`'s links: an outsider's PR saying `Fixes #N` isn't
+work on the issue. Read the full thread (`gh issue view N --comments`) when the facts call for
+it: the latest comment reads like an objection, a question or a decision the owner hasn't
+recorded; a Decision line points elsewhere in the thread; or the issue has more comments than
+the latest and you're about to propose changing or closing it.
 
 Product context comes from the roadmap section of `CLAUDE.md` (owner, standing priorities),
 the rest of `CLAUDE.md` (how the product works today) and, if you're running as a repo's
