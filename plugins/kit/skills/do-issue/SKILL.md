@@ -73,14 +73,14 @@ Commit before each round of reviewers starts, so each one reads a commit, and no
 
 ## 5. Ship gate
 
-Commit, then run `kit:release-engineer` on the final diff, unless the extension's ship gate says otherwise. Give it the issue number (with several, every issue's number and each issue the person dropped), each acceptance criterion the person deferred, with their decision, the base (`origin/<base>`) and an account of the review:
+Commit, run `git fetch origin` (the gate doesn't fetch: it scopes the diff from what's already local), then run `kit:release-engineer` on the final diff, unless the extension's ship gate says otherwise. Give it the issue number (with several, every issue's number and each issue the person dropped), each acceptance criterion the person deferred, with their decision, the base (`origin/<base>`) and an account of the review:
 - each reviewer's last **Reviewed:** line, quoted as it wrote it, or, for a reviewer that wrote none, the HEAD you noted when it started, marked as yours;
 - which reviewers the person chose, and when (step 1's question, a kickoff line, or again at step 4), so a smaller set than recommended reads as their decision, not a gap;
 - each re-run the person declined;
 - each decision a reviewer put to the person, and the person's answer;
 - when code-reviewer didn't run, what `kit:review`'s docs check searched and changed.
 
-The gate works out what changed after each read itself, from the commits. Continue only on GO. A NO-GO comes back to you: fix it in its own commit (naming its issue, with several), then, unless the fix is trivial by `kit:review`'s tiers, ask in one line about re-running each reviewer whose read predates it, recommending the one whose area it touched (as in `kit:review`'s step 4). Pass the ones the person declines to the gate, then re-run it.
+The gate works out what changed after each read itself, from the commits. Continue only on GO. A NO-GO comes back to you: fix it in its own commit (naming its issue, with several), then, unless the fix is trivial by `kit:review`'s tiers, ask in one line about re-running each reviewer whose read predates it, recommending the one whose area it touched (as in `kit:review`'s step 4). Pass the ones the person declines to the gate, then fetch again and re-run it.
 
 ## 6. Stop for approval
 

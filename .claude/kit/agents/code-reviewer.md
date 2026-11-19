@@ -1,5 +1,5 @@
 ## Repo context
-kit is a Claude Code plugin marketplace (`jbrecht`) with one plugin, `kit`: agent cores in `plugins/kit/agents/`, skills in `plugins/kit/skills/`, and the SubagentStart hook in `plugins/kit/hooks/` that loads each repo's agent extensions (skills include their own with `cat`). Most of a diff is prompt text that other repos' sessions follow, so a wrong or ambiguous instruction is a bug, and consuming repos' extensions (`.claude/kit/` in each repo) are its callers. The paths every consuming session crosses are the hook (`plugins/kit/hooks/load-extension.sh`, on every kit agent start) and the catalog (`.claude-plugin/marketplace.json`, which every install and update reads).
+kit is a Claude Code plugin marketplace (`jbrecht`) with one plugin, `kit`: agent cores in `plugins/kit/agents/`, skills in `plugins/kit/skills/`, and the SubagentStart hook in `plugins/kit/hooks/` that loads each repo's agent extensions (skills include their own with `cat`). Most of a diff is prompt text that other repos' sessions follow, so a wrong or ambiguous instruction is a bug, and consuming repos' extensions (`.claude/kit/` in each repo) are its callers. The paths every consuming session crosses are the hook (`plugins/kit/hooks/load-extension.sh`, on every kit agent start), `plugins/kit/scripts/scope.sh` (which every reviewer and the gate run on the diff, in a checkout that may hold a hostile change), and the catalog (`.claude-plugin/marketplace.json`, which every install and update reads).
 
 ## Defaults
 - Base branch: `origin/main`.
@@ -9,6 +9,7 @@ kit is a Claude Code plugin marketplace (`jbrecht`) with one plugin, `kit`: agen
   - `bash -n` on each changed `.sh` file, and `shellcheck` on it if installed.
   - `python3 -I plugins/kit/skills/pdf-check/scripts/selftest.py` when the diff touches `plugins/kit/skills/pdf-check/scripts/`.
   - `/bin/bash tests/hooks/run.sh` when the diff touches `plugins/kit/hooks/` or `tests/hooks/`. A change to the hook that adds no case is a finding.
+  - `/bin/bash tests/scope/run.sh` when the diff touches `plugins/kit/scripts/`, `plugins/kit/agents/` or `tests/scope/`. A change to `scope.sh` that adds no case is a finding.
   - `/bin/bash tests/roadmap/run.sh` when the diff touches `plugins/kit/skills/roadmap/scripts/` or `tests/roadmap/`. It takes about a minute. A change to `roadmap.sh` that adds no scenario is a finding.
 
 ## Docs

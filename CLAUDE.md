@@ -19,6 +19,7 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 
 - `tests/roadmap/run.sh` runs scenarios for `roadmap.sh apply`, `plan`, `claim`, `set`, `facts` and `issues` offline against a stub `gh` (`tests/roadmap/stub/gh`, whose GraphQL executor `stub/gql.py` refuses the queries GitHub refuses), and exits non-zero if any fails. A change to `roadmap.sh` runs it under `/bin/bash`, macOS's bash 3.2, and adds a scenario for what it changes. The `Roadmap script` check (`.github/workflows/roadmap.yml`) runs it on macOS and Linux for a PR that touches either.
 - `tests/hooks/run.sh` runs `load-extension.sh` against a scratch repo and worktree, checking which extension root it resolves and what it prints, and exits non-zero if any case fails. A change to the hook runs it under `/bin/bash` and adds a case for what it changes. The `Hook` check (`.github/workflows/hooks.yml`) runs it on macOS and Linux for a PR that touches either.
+- `tests/scope/run.sh` runs `scope.sh` against scratch repos with a local bare origin: what it prints, the base it resolves or refuses, and that a hostile checkout or argument can't make it run code, write, fetch or forge a line. It also checks that every reviewer core calls it and none fetches. A change to `scope.sh` runs it under `/bin/bash` and adds a case for what it changes. The `Scope script` check (`.github/workflows/scope.yml`) runs it on macOS and Linux for a PR that touches the script, the agents or the tests.
 - Tests live outside `plugins/kit/`: everything in there ships to every repo that uses kit.
 
 ## Writing cores
@@ -27,6 +28,7 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 - Nothing about one repo goes in a core. It goes in that repo's extension.
 - Every agent core keeps the fallback line: "If no extension appears in your context but `.claude/kit/agents/<name>.md` exists, read it first."
 - Every skill includes its extension with `` !`cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/kit/skills/<name>.md" 2>/dev/null || true` ``: the same root the hook uses, the git top level of the session's working directory. Keep the `|| true`, or a repo without one breaks the skill, and keep the path inside the working directory, or Claude Code refuses the whole skill.
+- A core names a plugin script as `${CLAUDE_PLUGIN_ROOT}/…`, which Claude Code expands in an agent's body. A command a core tells an agent to run has no `$(…)` and no `$VAR`: the permission check refuses both. Running a plugin script asks for approval in default permission mode, so keep it to one call per agent (#102).
 - Naming other agents and skills:
   - A skill is always `` `kit:<name>` ``, backticked. Where the reader types it (the README's skills table, the CHANGELOG entry that adds a skill), `` `/kit:<name>` ``.
   - An agent the core starts or loads is `` `kit:<name>` ``, backticked: "plan it with `kit:product-manager`". The hook loads a repo's extension only for an agent started by that name.
