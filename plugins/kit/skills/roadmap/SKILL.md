@@ -1,6 +1,6 @@
 ---
 name: roadmap
-description: Plan and track a repo's work in GitHub itself, with issues, labels, milestones, a "<Repo> Roadmap" Project (Priority Now/Next/Later, Status Todo/In Progress/Done, Plan/Working/Goals/Bugs views), blocked-by links and sub-issues. Use it to set this up in a new repo, and whenever you groom a backlog, decide what to work on next, file or shape an issue, start or finish work on an issue, or record a product decision. Use it even when the user just says "what's next?", "file an issue for that", "add this to the roadmap" or "let's pick up #12", and in any repo whose CLAUDE.md has a "Roadmap" section.
+description: Plan and track a repo's work in GitHub itself, with issues, labels, milestones, a "<Repo> Roadmap" Project (Priority Now/Next/Later, Status Todo/In Progress/Done, Plan/Working/Goals/Bugs views), blocked-by links and sub-issues. Use it to set this up in a new repo, and whenever you groom a backlog, decide what to work on next or which issues can run at once in parallel sessions, file or shape an issue, start or finish work on an issue, or record a product decision. Use it even when the user just says "what's next?", "file an issue for that", "add this to the roadmap" or "let's pick up #12", and in any repo whose CLAUDE.md has a "Roadmap" section.
 ---
 
 # Roadmap in GitHub
@@ -242,5 +242,25 @@ repos' sessions included, for up to an hour. A bulk filing once locked every ses
 - **Grooming the backlog or deciding what's next** (the product-manager role): read
   `references/grooming.md`. It covers the ingest, verifying issues against the code,
   Now/Next/Later proposals, issue budgets and the decisions report.
+- **Running issues in parallel sessions** (the person asks which issues can run at once):
+  start `kit:product-manager` for a parallel batch, passing on any issues, number of
+  sessions or swap the person named. Give the person its headline, batch, lists, notes and
+  question as it wrote them, and keep its kickoff lines until they answer. Start nothing
+  until they answer. A bare "yes" runs every issue's reviewers as listed and takes each
+  recommendation, as the question says, and an answer that changes some issues or questions
+  leaves the rest as listed and takes the rest's recommendations. A dropped issue gets no
+  line, and leaves the other
+  lines' "with" list. For another issue in place of one, ask the product-manager again.
+  - Then give the lines under one lead: "Start one session per issue in this repo and paste
+    its block as the first message. Each works in a worktree of its own; none switches this
+    checkout's branch." Put each line in a fenced block of its own, under its issue's
+    number and title, filled in for that issue alone.
+  - Approved mirrors Expected: "as expected, with re-runs on fixes" for a yes; the set by
+    phase for a changed answer ("plan, designer; diff, code-reviewer and qa-engineer; with
+    re-runs on fixes"); "none (run no reviewer)" for "none"; "not yet; ask me before each
+    reviewer" for a bare "no", "ask me" or an unclear answer. Answers gives each open
+    question with the person's answer, or the recommendation their answer took.
+  - Claim nothing. Each session's `kit:do-issue` claims its issue at step 0, so an issue
+    nobody starts stays Todo.
 - **Giving a repo a product manager:** use kit's `kit:product-manager`, which preloads this
   skill. `references/product-manager-agent.md` is the template for its repo extension.
