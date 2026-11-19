@@ -9,6 +9,9 @@
 #   STUB_FAIL_AFTER=k     the k-th write is an item-edit that's applied, then reported as failed
 # The board's cards, in position order, are S["board"]: "12" for this repo's issue (it needs an
 # item), "owner/repo#4" for S["foreign"]["owner/repo#4"] ({"state", "fields"}), "draft" for a draft.
+# An issue with "archived": true has an archived card: it keeps its place in S["board"] and its fields,
+# and the issue's projectItems return it (with isArchived), but the board's items leave it out, as
+# GitHub's do. gh project item-archive --undo unarchives it; STUB_ON_WRITE's "field" may be "archived".
 # S["project_fields"] replaces the Project's single-select fields and their options, in order.
 #   STUB_FAIL_QUERY=Op:k  the k-th request of GraphQL operation Op (FactsIssues, say) is refused with a
 #                         secondary-rate-limit message
@@ -96,8 +99,12 @@ def card(ref):
                         "labels": {"nodes": []}, "comments": {"totalCount": 0}, "subIssuesSummary": {"total": 0, "completed": 0},
                         "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"nodes": closing(ref)}}}
 
+def archived(ref):
+    # Only this repo's issues have archived cards here.
+    return ref != "draft" and not ref.startswith("pr:") and "#" not in ref and bool(S["issues"][ref].get("archived"))
+
 def board_pages():
-    nodes = [card(r) for r in S.get("board", [])]
+    nodes = [card(r) for r in S.get("board", []) if not archived(r)]
     k = int(os.environ.get("STUB_PAGE_SIZE") or 0) or max(len(nodes), 1)
     pages = [nodes[i:i + k] for i in range(0, len(nodes), k)] or [[]]
     for j, page in enumerate(pages):
@@ -114,7 +121,7 @@ def write(desc):
     if hook and int(hook.split(":", 1)[0]) == k:
         h = json.loads(hook.split(":", 1)[1])
         iss = S["issues"][str(h["issue"])]
-        if h["field"] in ("milestone", "state"): iss[h["field"]] = h["value"]
+        if h["field"] in ("milestone", "state", "archived"): iss[h["field"]] = h["value"]
         else: iss["fields"][h["field"]] = h["value"]
     if os.environ.get("STUB_FAIL_AFTER") and int(os.environ["STUB_FAIL_AFTER"]) == k and not desc.startswith("item-edit"):
         sys.stderr.write(f"stub: STUB_FAIL_AFTER={k} on a write that isn't an item-edit: {desc}\n"); sys.exit(2)
@@ -197,6 +204,7 @@ class Ctx:
     def project_items(self, a):
         out = []
         for r in S.get("board", []):
+            if archived(r): continue
             if r == "draft": out.append({"type": "DRAFT_ISSUE", "content": {"__typename": "DraftIssue", "title": "draft"}, "_f": {}}); continue
             if r.startswith("pr:"): out.append({"type": "PULL_REQUEST", "content": self.pr_obj(r[3:]), "_f": {}}); continue
             raw = S["foreign"][r] if "#" in r else S["issues"][r]
@@ -265,6 +273,13 @@ elif args[:2] == ["project", "item-edit"]:
     save()
     if os.environ.get("STUB_FAIL_AFTER") and int(os.environ["STUB_FAIL_AFTER"]) == S["writes"]:
         sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+elif args[:2] == ["project", "item-archive"]:
+    if "--undo" not in args:
+        sys.stderr.write("stub: roadmap.sh never archives a card\n"); sys.exit(2)
+    n = opt("--id")[2:]
+    write(f"item-unarchive #{n}")
+    S["issues"][n]["archived"] = False
+    save()
 elif args[:2] == ["issue", "list"]:
     repo = opt("-R")
     if repo == REPO:
@@ -301,7 +316,7 @@ elif args[0] == "api":
     elif path == "graphql" and "url" in f:
         # set's lookup of the issue's cards.
         iss = S["issues"][f["url"].rsplit("/", 1)[1]]
-        nodes = [{"id": iss["item"], "project": {"id": PID}}] if iss.get("item") else []
+        nodes = [{"id": iss["item"], "isArchived": bool(iss.get("archived")), "project": {"id": PID}}] if iss.get("item") else []
         emit({"data": {"resource": {"projectItems": {"nodes": nodes}}}})
     elif path == "graphql":
         S["reads"] = S.get("reads", 0) + 1; save()
@@ -313,7 +328,8 @@ elif args[0] == "api":
         nodes = []
         if iss.get("item"):
             v = iss["fields"].get(f["f"])
-            nodes.append({"id": iss["item"], "project": {"id": PID}, "fieldValueByName": {"name": v} if v else None})
+            nodes.append({"id": iss["item"], "isArchived": bool(iss.get("archived")), "project": {"id": PID},
+                          "fieldValueByName": {"name": v} if v else None})
         emit({"data": {"repository": {"issue": {"url": f"https://github.com/{REPO}/issues/{n}", "state": iss.get("state", "open").upper(),
                                                 "projectItems": {"nodes": nodes}}}}})
     elif path.startswith(f"repos/{REPO}/milestones"):
