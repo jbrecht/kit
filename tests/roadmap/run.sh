@@ -137,7 +137,7 @@ line 4  #18 milestone: Second wave → Sessions coordinate   will change
 line 5  #18 Status: none → Todo   will change (2 writes)
 line 6  #20 close: open → not planned   will change (2 writes)
 line 7  #15 milestone: kit proven → kit proven   already done
-New goals come last, after "Second wave", in this file'"'"'s order. To put one earlier, reorder the goals by hand.
+New goal "Sessions coordinate" will be listed after the open goals "kit proven" and "Second wave", and can'"'"'t be moved once it'"'"'s created. To work on it sooner, give its issues a higher Priority and move their cards up.
 Writes: 8'
 
 REFUSAL='roadmap.sh: GitHub looks to be refusing calls. Stop writing, and check again in a few minutes with: roadmap.sh limit
@@ -699,7 +699,7 @@ rs goals.tsv --check
 expect_out <<'EOF'
 line 2  new goal "Later work"   will change
 line 1  goal "kit proven": open → closed   will be skipped: #18 would still be open in it
-New goals come last, after "Second wave", in this file's order. To put one earlier, reorder the goals by hand.
+New goal "Later work" will be listed after the open goal "kit proven", and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up.
 Writes: 1
 EOF
 expect_writes </dev/null
@@ -1868,6 +1868,47 @@ EOF
 count_writes arch.tsv
 [[ $want -eq 2 && $got -eq 2 ]] || problem "--check said $want writes; the run made $got"
 expect_state '[.issues["40"].archived, .issues["40"].fields]' '[false,{"Status":"Todo","Priority":"Later"}]'
+
+scenario "72 each new goal names the open goals it will be listed after (#140)"
+jq '.milestones[1].state = "closed" | .milestones += [{"number":3,"title":"Old","state":"closed"}]' "$STUB_STATE" >s && mv s "$STUB_STATE"
+tsv goals.tsv 'new-goal|First new' 'goal|Second wave|closed|open' 'new-goal|kit proven' 'new-goal|Second new'
+rs goals.tsv --check
+expect_rc 0
+expect_out <<'EOF'
+line 1  new goal "First new"   will change
+line 3  new goal "kit proven"   already done
+line 4  new goal "Second new"   will change
+line 2  goal "Second wave": closed → open   will change
+New goal "First new" will be listed after the open goals "kit proven" and "Second wave", and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up.
+New goal "Second new" will be listed after the open goals "kit proven", "Second wave" and "First new", and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up.
+Writes: 3
+EOF
+expect_writes </dev/null
+# One open goal is named alone; with none open, there's nothing to warn about.
+tsv goals.tsv 'new-goal|First new'
+rs goals.tsv --check
+expect_out <<'EOF'
+line 1  new goal "First new"   will change
+New goal "First new" will be listed after the open goal "kit proven", and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up.
+Writes: 1
+EOF
+jq '.milestones[0].state = "closed"' "$STUB_STATE" >s && mv s "$STUB_STATE"
+rs goals.tsv --check
+expect_out <<'EOF'
+line 1  new goal "First new"   will change
+Writes: 1
+EOF
+# A goal the file closes isn't named; one whose close is held is (scenario 20).
+reset
+tsv goals.tsv 'new-goal|First new' '18|milestone|Second wave|kit proven' 'goal|Second wave|open|closed'
+rs goals.tsv --check
+expect_out <<'EOF'
+line 1  new goal "First new"   will change
+line 2  #18 milestone: Second wave → kit proven   will change
+line 3  goal "Second wave": open → closed   will change
+New goal "First new" will be listed after the open goal "kit proven", and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up.
+Writes: 3
+EOF
 
 finish
 echo

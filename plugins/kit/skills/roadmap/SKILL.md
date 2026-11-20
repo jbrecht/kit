@@ -184,9 +184,11 @@ goal	kit proven	open	closed
   than reported as moved. A `close` line may carry a fifth column, a comment posted just after
   the close. Each issue and field, and each goal, gets one line: a file that repeats one is
   refused.
-- A `new-goal` line creates a milestone. New goals come last, after every existing goal, since
-  a milestone's number is its place in the order; to put one earlier, the owner reorders the
-  goals by hand.
+- A `new-goal` line creates a milestone. A new goal lands last, after every existing goal, and
+  stays there: a milestone's number is its place in the order, and GitHub can't reorder
+  milestones, not even in the Goals view with its sort set to Manual. To work on a new goal
+  sooner, its issues' Priority and card order carry the sequence. `apply` says, for each new
+  goal, which open goals it will be listed after.
 - A `goal` line closes an existing goal (`open` → `closed`) or reopens one (`closed` →
   `open`), by title. A close runs after every issue line, so the issues it empties have
   already moved. If issues or PRs are still open in the goal then, the run leaves it open and

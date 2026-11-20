@@ -898,9 +898,36 @@ case "$cmd" in
       echo "$(describe "$i")   $note"
       total=$((total + W))
     done
+    # A milestone's number is its place in the order, and GitHub can't change it, so each new goal
+    # stays listed after every goal that exists when it's created. The warning names those that
+    # will be open: open now or reopened by this file, less those it closes (a held close stays
+    # open), and the new goals above it in the file.
     if [[ $goals -gt 0 ]]; then
-      last=$(jq -r 'max_by(.number) | .title // empty' <<<"$MS")
-      echo "New goals come last${last:+, after \"$last\"}, in this file's order. To put one earlier, reorder the goals by hand."
+      goals_to() {
+        local i
+        for ((i = 0; i < count; i++)); do
+          [[ ${K[$i]} != goal || ${NEW[$i]} != "$1" || ${OUTS[$i]} != change ]] || printf '%s\n' "${G[$i]}"
+        done
+      }
+      before=$(jq -r --arg r "$(goals_to open)" --arg c "$(goals_to closed)" '
+        ($r | split("\n")) as $r | ($c | split("\n")) as $c | sort_by(.number)[] | . as $m
+        | select(($m.state == "open" or any($r[]; . == $m.title)) and (any($c[]; . == $m.title) | not))
+        | .title' <<<"$MS")
+      for ((i = 0; i < count; i++)); do
+        [[ ${K[$i]} == newgoal && ${OUTS[$i]} == change ]] || continue
+        if [[ -n $before ]]; then
+          names="goal" k=0 last=$(grep -c '' <<<"$before")
+          [[ $last -eq 1 ]] || names="goals"
+          while IFS= read -r t; do
+            k=$((k + 1))
+            if [[ $k -eq 1 ]]; then names+=" \"$t\""
+            elif [[ $k -eq $last ]]; then names+=" and \"$t\""
+            else names+=", \"$t\""; fi
+          done <<<"$before"
+          echo "New goal \"${NEW[$i]}\" will be listed after the open $names, and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up."
+        fi
+        before+="${before:+$'\n'}${NEW[$i]}"
+      done
     fi
     echo "Writes: $total"
     [[ $check -eq 0 ]] || exit 0
