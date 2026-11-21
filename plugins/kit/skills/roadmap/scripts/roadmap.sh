@@ -11,9 +11,11 @@
 #   roadmap.sh facts [N…]               # each open issue's grooming facts, in plan's order: Decision lines, latest
 #                                       #   comment, parent, blockers, PRs, branches, commits, named paths; no writes
 #   roadmap.sh milestones               # milestones in order, with open/closed counts
-#   roadmap.sh set N [N…] FIELD OPTION  # e.g. set 12 Status Todo; adds each issue to the Project if needed
+#   roadmap.sh set N [N…] FIELD OPTION  # e.g. set 12 Status Todo; adds each issue to the Project, or
+#                                       #   unarchives its card, if needed
 #   roadmap.sh claim N [N…]             # start work: Status In Progress, but claims none if any of them is
-#                                       #   already In Progress or closed; adds an issue to the Project if needed
+#                                       #   already In Progress or closed; adds an issue to the Project, or
+#                                       #   unarchives its card, if needed
 #   roadmap.sh apply FILE [--check]     # apply an approved change list, skipping lines whose value has moved;
 #                                       #   --check only reports what it would do (format in SKILL.md)
 #   roadmap.sh block N M                # issue N is blocked by issue M
@@ -80,17 +82,23 @@ $(jq -r '.[] | "  \(.resourcePath)  \(.title)"' <<<"$projects")"
 
 issue_db_id() { g api "repos/$REPO/issues/$1" --jq .id; }
 
-# The issue's URL, state (OPEN or CLOSED), its card on this Project ("-" if it has none) and the
-# card's value for single-select field $2 ("none" if empty), tab-separated. Needs resolve_project.
+# The issue's URL, state (OPEN or CLOSED), its card on this Project ("-" if it has none), "archived"
+# if that card is archived ("-" if not), and the card's value for single-select field $2 ("none" if
+# empty), tab-separated. An archived card isn't on the board plan reads, but it still holds its
+# values, and a write to it lands where nobody sees it. Needs resolve_project.
 issue_card() {
   g api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" -F n="$1" -f f="$2" -f query='
       query($owner: String!, $name: String!, $n: Int!, $f: String!) {
         repository(owner: $owner, name: $name) { issue(number: $n) { url state
-          projectItems(first: 20) { nodes { id project { id }
+          projectItems(first: 20, includeArchived: true) { nodes { id isArchived project { id }
             fieldValueByName(name: $f) { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } }' \
     --jq ".data.repository.issue as \$i | ([\$i.projectItems.nodes[] | select(.project.id == \"$P_ID\")][0]) as \$it
-          | [\$i.url, \$i.state, (\$it.id // \"-\"), (\$it.fieldValueByName.name // \"none\")] | @tsv"
+          | [\$i.url, \$i.state, (\$it.id // \"-\"), (if \$it.isArchived then \"archived\" else \"-\" end),
+             (\$it.fieldValueByName.name // \"none\")] | @tsv"
 }
+
+# Unarchives card $1, so it's back on the board. Needs resolve_project.
+unarchive() { g project item-archive "$P_NUMBER" --owner "$P_OWNER" --id "$1" --undo >/dev/null; }
 
 # Sets FIELD_ID and OPTION_ID: single-select field $1's option $2 on the Project. Needs resolve_project.
 field_option() {
@@ -519,17 +527,24 @@ case "$cmd" in
     for n in "${issues[@]}"; do
       [[ $first -eq 1 ]] || pause; first=0
       url=$(g api "repos/$REPO/issues/$n" --jq .html_url)
-      # The issue's item on this Project, if it's already there.
-      item=$(g api graphql -f query='query($url:URI!){resource(url:$url){... on Issue{
-          projectItems(first:20){nodes{id project{id}}}}}}' -f url="$url" \
-          --jq ".data.resource.projectItems.nodes[] | select(.project.id == \"$P_ID\") | .id")
+      # The issue's item on this Project, if it's already there, and whether it's archived.
+      out=$(g api graphql -f query='query($url:URI!){resource(url:$url){... on Issue{
+          projectItems(first:20, includeArchived:true){nodes{id isArchived project{id}}}}}}' -f url="$url" \
+          --jq ".data.resource.projectItems.nodes[] | select(.project.id == \"$P_ID\")
+                | [.id, (if .isArchived then \"archived\" else \"-\" end)] | @tsv")
+      IFS=$'\t' read -r item arch <<<"$out"
+      note=""
       if [[ -z "$item" ]]; then
         item=$(g project item-add "$P_NUMBER" --owner "$P_OWNER" --url "$url" --format json --jq .id)
         pause
+      elif [[ $arch == archived ]]; then
+        unarchive "$item"
+        pause
+        note=" (its card was archived: unarchived it)"
       fi
       g project item-edit --id "$item" --project-id "$P_ID" --field-id "$FIELD_ID" \
         --single-select-option-id "$OPTION_ID" >/dev/null
-      echo "#$n: $field = $option"
+      echo "#$n: $field = $option$note"
     done
     ;;
 
@@ -548,9 +563,10 @@ case "$cmd" in
     refused=""
     for n in $list; do
       out=$(issue_card "$n" Status) || { echo "roadmap.sh: nothing claimed." >&2; exit 1; }
-      IFS=$'\t' read -r _ st _ cur <<<"$out"
+      IFS=$'\t' read -r _ st _ arch cur <<<"$out"
+      on=""; [[ $arch != archived ]] || on=" on an archived card"
       if [[ $st == CLOSED ]]; then refused+="roadmap.sh: #$n is closed: check the number."$'\n'
-      elif [[ $cur == "In Progress" ]]; then refused+="roadmap.sh: #$n is already In Progress: someone may be working on it."$'\n'; fi
+      elif [[ $cur == "In Progress" ]]; then refused+="roadmap.sh: #$n is already In Progress$on: someone may be working on it."$'\n'; fi
     done
     if [[ -n $refused ]]; then printf %s "$refused" >&2; echo "roadmap.sh: nothing claimed." >&2; exit 1; fi
 
@@ -564,6 +580,7 @@ case "$cmd" in
         [[ $seen -eq 0 ]] || rest+=" $m"
       done
       echo "Stopped. Claimed:${claimed:- none}. Not claimed:$(sed 's/ / #/g' <<<"$rest")." >&2
+      [[ $unarched != "$1" ]] || echo "This run unarchived #$1's card, so it's back on the board, but its Status may not be set. plan showed its Status as none: if a rerun claims it, undo that claim with Todo, not the old value the rerun prints." >&2
       if [[ ${2:-} == race ]]; then
         [[ -z $claimed ]] || echo "Ask the person whether to keep the claims above. Undo one with: roadmap.sh set N Status <the value it had, or Todo for none>" >&2
       else
@@ -572,12 +589,12 @@ case "$cmd" in
       fi
       exit 1
     }
-    first=1
+    first=1 unarched=""
     for n in $list; do
       [[ $first -eq 1 ]] || pause; first=0
       # Read again just before writing, which narrows the race with another claim but can't close it.
       out=$(issue_card "$n" Status) || stop_claim "$n"
-      IFS=$'\t' read -r url st item cur <<<"$out"
+      IFS=$'\t' read -r url st item arch cur <<<"$out"
       if [[ $st == CLOSED ]]; then echo "roadmap.sh: #$n was closed after this run read it." >&2; stop_claim "$n" race; fi
       if [[ $cur == "In Progress" ]]; then echo "roadmap.sh: #$n went In Progress after this run read it: someone else may have just claimed it." >&2; stop_claim "$n" race; fi
       note=""
@@ -585,6 +602,15 @@ case "$cmd" in
         item=$(g project item-add "$P_NUMBER" --owner "$P_OWNER" --url "$url" --format json --jq .id) || stop_claim "$n"
         pause
         note=" (it wasn't on the board: added its card, with no Priority yet)"
+      elif [[ $arch == archived ]]; then
+        (unarchive "$item") || stop_claim "$n"
+        unarched=$n
+        pause
+        # plan showed the issue as off the board, so its Status read as none; the archived card's
+        # value is a leftover, and the undo a claim prints shouldn't put it back on the board.
+        note=" (its card was archived: unarchived it)"
+        [[ $cur == none ]] || note=" (its card was archived, holding $cur: unarchived it)"
+        cur=none
       fi
       (g project item-edit --id "$item" --project-id "$P_ID" --field-id "$FIELD_ID" \
         --single-select-option-id "$OPTION_ID" >/dev/null) || stop_claim "$n" edit
@@ -723,11 +749,13 @@ case "$cmd" in
       esac
     done
 
-    # CUR, the value now (and for a Project field, URL and ITEM, the issue's card or "-"). An
-    # issue's milestone or close line also sets CMS and CST, its milestone and state; a line that
-    # closes an open goal sets GOPEN, the issues and PRs still open in it.
+    # CUR, the value now (and for a Project field, URL, ITEM, the issue's card or "-", and ARCH,
+    # "archived" if that card is, "-" if not). An issue's milestone or close line also sets CMS and
+    # CST, its milestone and state; a line that closes an open goal sets GOPEN, the issues and PRs
+    # still open in it.
     read_current() {
       local i=$1 out is_pr ms st reason
+      ARCH=-
       case ${K[$i]} in
         newgoal)
           MS=$(g api "repos/$REPO/milestones?state=all&per_page=100") || return 1
@@ -751,7 +779,7 @@ case "$cmd" in
           else CUR=${reason//_/ }; fi ;;
         field)
           out=$(issue_card "${N[$i]}" "${F[$i]}") || return 1
-          IFS=$'\t' read -r URL _ ITEM CUR <<<"$out" ;;
+          IFS=$'\t' read -r URL _ ITEM ARCH CUR <<<"$out" ;;
       esac
     }
 
@@ -786,16 +814,27 @@ case "$cmd" in
     }
 
     # OUT (done, moved, held or change) and W, the writes it takes. BYBOARD is a value the board's
-    # own workflow set on a card this run added; HELD, what's still open in a goal the line closes.
+    # own workflow set on a card this run added; LEFTOVER, a value an archived card still held;
+    # HELD, what's still open in a goal the line closes. UNARCH is 1 when the line unarchives the
+    # issue's card first, and EDIT 0 when that's all it does.
     classify() {
       local i=$1
-      OUT=change W=1 BYBOARD="" HELD=""
-      if [[ $CUR == "${NEW[$i]}" ]]; then OUT=done W=0
+      OUT=change W=1 BYBOARD="" LEFTOVER="" HELD="" UNARCH=0 EDIT=1
+      # --check unarchives nothing, so it counts each card's unarchive once, on its first line that
+      # isn't moved.
+      if [[ ${K[$i]} == field && $ARCH == archived && ($running -eq 1 || $unarched != *" ${N[$i]} "*) ]]; then UNARCH=1; fi
+      if [[ $CUR == "${NEW[$i]}" ]]; then
+        if [[ $UNARCH -eq 1 ]]; then EDIT=0; else OUT=done W=0; fi
       # The card was off the board when the list was read, so the field was empty, and nobody else
       # has had time to set it: the "item added" workflow did, when this run added the card.
       elif [[ ${K[$i]} == field && ${OLD[$i]} == none && $CUR != none && $added == *" ${N[$i]} "* ]]; then BYBOARD=$CUR
-      elif [[ ${K[$i]} != newgoal && $CUR != "${OLD[$i]}" ]]; then OUT=moved W=0
+      # plan showed the issue as off the board, so the field read as empty, but its archived card
+      # kept the value it had when it was archived.
+      elif [[ ${K[$i]} == field && ${OLD[$i]} == none && $CUR != none && ($ARCH == archived || $unarched == *" ${N[$i]} "*) ]]; then
+        LEFTOVER=$CUR W=$((1 + UNARCH))
+      elif [[ ${K[$i]} != newgoal && $CUR != "${OLD[$i]}" ]]; then OUT=moved W=0 UNARCH=0
       elif [[ ${K[$i]} == field && $ITEM == - ]]; then W=2          # add the card, then set the field
+      elif [[ $UNARCH -eq 1 ]]; then W=2                             # unarchive the card, then set the field
       elif [[ ${K[$i]} == close && -n ${X[$i]} ]]; then W=2         # close, then comment
       elif [[ ${K[$i]} == goal && ${NEW[$i]} == closed ]]; then
         if [[ $running -eq 1 ]]; then HELD=$GOPEN; else HELD=$(predict_open "${G[$i]}"); fi
@@ -834,7 +873,8 @@ case "$cmd" in
 
     # carded lists the off-board issues whose card add is already counted: a run adds it once.
     # added lists the issues whose card the real run has added.
-    total=0 goals=0 carded=" " added=" " running=0 moved=() held=()
+    # unarched lists the issues whose card this run has unarchived (in --check, counted).
+    total=0 goals=0 carded=" " added=" " unarched=" " running=0 moved=() held=()
     for ((p = 0; p < count; p++)); do
       i=${order[$p]}
       read_current "$i" || exit 1
@@ -843,24 +883,56 @@ case "$cmd" in
       if [[ ${K[$i]} == field && $ITEM == - && $OUT == change ]]; then
         if [[ $carded == *" ${N[$i]} "* ]]; then W=1; else carded+="${N[$i]} "; fi
       fi
+      [[ $UNARCH -eq 0 || $OUT != change ]] || unarched+="${N[$i]} "
       case $OUT in
         done) note="already done" ;;
         moved) note="moved: it's now $CUR"; moved+=("$(describe "$i") (now $CUR)") ;;
         held) note="will be skipped: $HELD would still be open in it"; held+=("$(describe "$i") ($HELD still open)") ;;
-        change) note="will change"; [[ $W -eq 1 ]] || note+=" ($W writes)"
-                [[ ${K[$i]} != newgoal ]] || goals=$((goals + 1)) ;;
+        change)
+          if [[ $EDIT -eq 0 ]]; then note="will unarchive its card (it already has $CUR)"
+          elif [[ $UNARCH -eq 1 ]]; then note="will change ($W writes: unarchives its card first${LEFTOVER:+; it holds $LEFTOVER})"
+          elif [[ -n $LEFTOVER ]]; then note="will change (over $LEFTOVER, which its archived card holds)"
+          else note="will change"; [[ $W -eq 1 ]] || note+=" ($W writes)"; fi
+          [[ ${K[$i]} != newgoal ]] || goals=$((goals + 1)) ;;
       esac
       echo "$(describe "$i")   $note"
       total=$((total + W))
     done
+    # A milestone's number is its place in the order, and GitHub can't change it, so each new goal
+    # stays listed after every goal that exists when it's created. The warning names those that
+    # will be open: open now or reopened by this file, less those it closes (a held close stays
+    # open), and the new goals above it in the file.
     if [[ $goals -gt 0 ]]; then
-      last=$(jq -r 'max_by(.number) | .title // empty' <<<"$MS")
-      echo "New goals come last${last:+, after \"$last\"}, in this file's order. To put one earlier, reorder the goals by hand."
+      goals_to() {
+        local i
+        for ((i = 0; i < count; i++)); do
+          [[ ${K[$i]} != goal || ${NEW[$i]} != "$1" || ${OUTS[$i]} != change ]] || printf '%s\n' "${G[$i]}"
+        done
+      }
+      before=$(jq -r --arg r "$(goals_to open)" --arg c "$(goals_to closed)" '
+        ($r | split("\n")) as $r | ($c | split("\n")) as $c | sort_by(.number)[] | . as $m
+        | select(($m.state == "open" or any($r[]; . == $m.title)) and (any($c[]; . == $m.title) | not))
+        | .title' <<<"$MS")
+      for ((i = 0; i < count; i++)); do
+        [[ ${K[$i]} == newgoal && ${OUTS[$i]} == change ]] || continue
+        if [[ -n $before ]]; then
+          names="goal" k=0 last=$(grep -c '' <<<"$before")
+          [[ $last -eq 1 ]] || names="goals"
+          while IFS= read -r t; do
+            k=$((k + 1))
+            if [[ $k -eq 1 ]]; then names+=" \"$t\""
+            elif [[ $k -eq $last ]]; then names+=" and \"$t\""
+            else names+=", \"$t\""; fi
+          done <<<"$before"
+          echo "New goal \"${NEW[$i]}\" will be listed after the open $names, and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up."
+        fi
+        before+="${before:+$'\n'}${NEW[$i]}"
+      done
     fi
     echo "Writes: $total"
     [[ $check -eq 0 ]] || exit 0
     [[ $total -gt 0 ]] || { echo "Nothing to write."; report_moved; exit 0; }
-    running=1
+    running=1 unarched=" "
 
     wrote=0
     # The pause before a line comes ahead of its re-read, so the read is as fresh as it can be.
@@ -885,7 +957,11 @@ case "$cmd" in
           if [[ $ITEM == - ]]; then
             wpause; ITEM=$(g project item-add "$P_NUMBER" --owner "$P_OWNER" --url "$URL" --format json --jq .id) || return 1
             added+="$n "
+          elif [[ $UNARCH -eq 1 ]]; then
+            wpause; (unarchive "$ITEM") || return 1
+            unarched+="$n "
           fi
+          [[ $EDIT -eq 1 ]] || return 0
           args=(--single-select-option-id "${OID[$i]}"); [[ ${NEW[$i]} != none ]] || args=(--clear)
           wpause; (g project item-edit --id "$ITEM" --project-id "$P_ID" --field-id "${FID[$i]}" "${args[@]}" >/dev/null) || return 1 ;;
         milestone)
@@ -925,6 +1001,10 @@ case "$cmd" in
           warned+="${N[$j]} "
           echo "This run added #${N[$j]}'s card, and the board's own workflow may have set a field on it (Status to Todo, say). If a rerun shows a line for #${N[$j]} as moved to that value, the board moved it, not a person."
         fi
+        if [[ ${K[$j]} == field && ${OLD[$j]} == none && $unarched == *" ${N[$j]} "* && $warned != *" ${N[$j]} "* ]]; then
+          warned+="${N[$j]} "
+          echo "This run unarchived #${N[$j]}'s card, which kept the values it had when it was archived. If a rerun shows a line for #${N[$j]} as moved to one of them, that's the archived card's value, not a person's."
+        fi
       done
       echo "Once the error above is dealt with (for a refusal, once roadmap.sh limit says GitHub accepts calls), rerun the same file: lines already applied count as done, so nothing is written twice."
       exit 1
@@ -950,6 +1030,9 @@ case "$cmd" in
             stop "$p"
           fi
           note=applied; [[ -z $BYBOARD ]] || note+=" (the board set it to $BYBOARD when this run added the card)"
+          if [[ $EDIT -eq 0 ]]; then note="unarchived its card (it already had $CUR)"
+          elif [[ $UNARCH -eq 1 ]]; then note+=" (its card was archived${LEFTOVER:+, holding $LEFTOVER}: unarchived it)"
+          elif [[ -n $LEFTOVER ]]; then note+=" (over $LEFTOVER, which its archived card held)"; fi
           echo "$(describe "$i")   $note"; applied=$((applied + 1)) ;;
       esac
     done

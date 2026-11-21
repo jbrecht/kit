@@ -114,6 +114,10 @@ shipped features with an obvious follow-up. Search for duplicates first
   `#N → close → open → not planned — reason`, closing a goal as `goal → <Title> → open →
   closed — reason`), so the main session can apply them once the
   owner approves. The current value is what you read during the ingest, or `none`.
+- **A new goal lands last, for good.** GitHub can't reorder milestones, so a new goal is listed
+  after every goal that exists when it's created. If you propose one meant to come before an open
+  goal, say so in the proposal ("meant to come before <Goal>; it will show last, so its issues
+  need Priority and card order ahead of that goal's"), so the owner decides knowing that.
 
 ## Applying approved changes
 

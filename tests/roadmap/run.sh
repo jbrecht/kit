@@ -137,7 +137,7 @@ line 4  #18 milestone: Second wave → Sessions coordinate   will change
 line 5  #18 Status: none → Todo   will change (2 writes)
 line 6  #20 close: open → not planned   will change (2 writes)
 line 7  #15 milestone: kit proven → kit proven   already done
-New goals come last, after "Second wave", in this file'"'"'s order. To put one earlier, reorder the goals by hand.
+New goal "Sessions coordinate" will be listed after the open goals "kit proven" and "Second wave", and can'"'"'t be moved once it'"'"'s created. To work on it sooner, give its issues a higher Priority and move their cards up.
 Writes: 8'
 
 REFUSAL='roadmap.sh: GitHub looks to be refusing calls. Stop writing, and check again in a few minutes with: roadmap.sh limit
@@ -699,7 +699,7 @@ rs goals.tsv --check
 expect_out <<'EOF'
 line 2  new goal "Later work"   will change
 line 1  goal "kit proven": open → closed   will be skipped: #18 would still be open in it
-New goals come last, after "Second wave", in this file's order. To put one earlier, reorder the goals by hand.
+New goal "Later work" will be listed after the open goal "kit proven", and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up.
 Writes: 1
 EOF
 expect_writes </dev/null
@@ -1591,6 +1591,324 @@ expect_rc 0
 [[ $(grep -c '^## ' <<<"$OUT") -eq 3 ]] || problem "$(grep -c '^## ' <<<"$OUT") issues printed, expected 3"
 [[ $(LC_ALL=C grep -c $'[\x01\r\x1b]' <<<"$OUT") -eq 0 ]] || problem "control characters reached the output"
 [[ $(awk 'length($0) == 32000 && /^ +$/' <<<"$OUT" | wc -l | tr -d ' ') -eq 3 ]] || problem "a body's 32000 control characters aren't 32000 spaces"
+
+# --- archived cards (#125) ---------------------------------------------------------------------
+
+# #40 was reopened after its card was archived: the card keeps its place and the values it had.
+A40='.issues["40"] = {"item": "I_40", "archived": true, "fields": {"Status": "Done", "Priority": "Later"}, "milestone": null}'
+
+scenario "64 plan and facts leave an archived card out; set unarchives it, then sets the field (#125)"
+jqs "$A40"' | .board = ["12", "15", "20", "40"]'
+rsx plan
+expect_rc 0
+grep -q '^  #40 ' <<<"$(plan_after)" || problem "plan doesn't list #40 as not on the board: $(plan_after)"
+! grep -q '^#40 ' <<<"$(plan_rows)" || problem "plan's table shows #40's archived card"
+frs facts 40
+expect_rc 0
+grep -q 'card: not on the board' <<<"$OUT" || problem "facts doesn't put #40 off the board: $OUT"
+clear_log; rsx set 40 Status Todo
+expect_rc 0
+expect_out <<<'#40: Status = Todo (its card was archived: unarchived it)'
+expect_writes <<'EOF'
+item-unarchive #40
+item-edit #40 Status=Todo
+EOF
+expect_paced
+expect_state '.issues["40"].archived' 'false'
+rsx plan
+grep -q '^#40 Later$' <<<"$(plan_rows)" || problem "plan doesn't show #40 once its card is unarchived: $(plan_rows)"
+# The card is back on the board, so a second set only edits it.
+clear_log; rsx set 40 Status Todo
+expect_out <<<'#40: Status = Todo'
+expect_writes <<<'item-edit #40 Status=Todo'
+
+scenario "65 claim unarchives an archived card before setting its Status (#125)"
+jqs "$A40"
+rsx claim 12 40
+expect_rc 0
+expect_out <<'EOF'
+#12: Status Todo → In Progress
+#40: Status none → In Progress (its card was archived, holding Done: unarchived it)
+EOF
+expect_writes <<'EOF'
+item-edit #12 Status=In Progress
+item-unarchive #40
+item-edit #40 Status=In Progress
+EOF
+expect_paced
+expect_state '[.issues["40"].archived, .issues["40"].fields.Status]' '[false,"In Progress"]'
+# The undo for a claim that printed none is Todo, so it never puts the card's old Done on the board.
+reset; jqs "$A40"' | del(.issues["40"].fields.Status)'
+rsx claim 40
+expect_rc 0
+expect_out <<<'#40: Status none → In Progress (its card was archived: unarchived it)'
+
+scenario "66 claim goes by its second read of a card archived or unarchived after the first (#125)"
+jqs "$A40"
+STUB_ON_WRITE='1:{"issue":40,"field":"archived","value":false}' rsx claim 12 40
+expect_rc 0
+expect_out <<'EOF'
+#12: Status Todo → In Progress
+#40: Status Done → In Progress
+EOF
+expect_writes <<'EOF'
+item-edit #12 Status=In Progress
+item-edit #40 Status=In Progress
+EOF
+reset; jqs "$A40"' | .issues["40"].archived = false'
+STUB_ON_WRITE='1:{"issue":40,"field":"archived","value":true}' rsx claim 12 40
+expect_rc 0
+expect_out <<'EOF'
+#12: Status Todo → In Progress
+#40: Status none → In Progress (its card was archived, holding Done: unarchived it)
+EOF
+expect_writes <<'EOF'
+item-edit #12 Status=In Progress
+item-unarchive #40
+item-edit #40 Status=In Progress
+EOF
+# An archived card already In Progress is refused like any other, and the message says where it is.
+reset; jqs "$A40"' | .issues["40"].fields.Status = "In Progress"'
+rsx claim 12 40
+expect_rc 1
+expect_out <<'EOF'
+roadmap.sh: #40 is already In Progress on an archived card: someone may be working on it.
+roadmap.sh: nothing claimed.
+EOF
+expect_writes </dev/null
+expect_state '.issues["40"].archived' 'true'
+
+scenario "67 a claim stopped at an archived card's unarchive, or at the write after it (#125)"
+jqs "$A40"
+STUB_FAIL_AT=1 rsx claim 40
+expect_rc 1
+expect_out <<EOF
+roadmap.sh: gh project failed: HTTP 403: You have exceeded a secondary rate limit.
+$REFUSAL
+Stopped. Claimed: none. Not claimed: #40.
+Once the error above is dealt with (if GitHub refused the call, once roadmap.sh limit says it accepts calls), run: roadmap.sh claim 40
+EOF
+expect_writes </dev/null
+expect_state '.issues["40"].archived' 'true'
+reset; jqs "$A40"
+STUB_FAIL_AT=2 rsx claim 40
+expect_rc 1
+expect_out <<EOF
+roadmap.sh: gh project failed: HTTP 403: You have exceeded a secondary rate limit.
+$REFUSAL
+Stopped. Claimed: none. Not claimed: #40.
+This run unarchived #40's card, so it's back on the board, but its Status may not be set. plan showed its Status as none: if a rerun claims it, undo that claim with Todo, not the old value the rerun prints.
+Once the error above is dealt with (if GitHub refused the call, once roadmap.sh limit says it accepts calls), run: roadmap.sh claim 40
+A failed write can still land: if #40 reads In Progress now, this run claimed it, so leave it out of that rerun.
+EOF
+expect_writes <<<'item-unarchive #40'
+unset STUB_FAIL_AT; clear_log
+rsx claim 40
+expect_rc 0
+expect_out <<<'#40: Status Done → In Progress'
+expect_writes <<<'item-edit #40 Status=In Progress'
+
+ARCH_CHECK='line 1  #40 Priority: none → Next   will change (2 writes: unarchives its card first; it holds Later)
+line 2  #40 Status: none → Todo   will change (over Done, which its archived card holds)
+Writes: 3'
+
+scenario "68 apply unarchives an archived card once, and writes over the values it held (#125)"
+jqs "$A40"
+tsv arch.tsv '40|Priority|none|Next' '40|Status|none|Todo'
+rs arch.tsv --check
+expect_rc 0
+expect_out <<<"$ARCH_CHECK"
+expect_writes </dev/null
+rs arch.tsv
+expect_rc 0
+expect_out <<EOF
+$ARCH_CHECK
+
+line 1  #40 Priority: none → Next   applied (its card was archived, holding Later: unarchived it)
+line 2  #40 Status: none → Todo   applied (over Done, which its archived card held)
+
+Applied 2, already done 0, moved 0.
+EOF
+expect_writes <<'EOF'
+item-unarchive #40
+item-edit #40 Priority=Next
+item-edit #40 Status=Todo
+EOF
+expect_paced
+expect_state '[.issues["40"].archived, .issues["40"].fields]' '[false,{"Status":"Todo","Priority":"Next"}]'
+clear_log; rs arch.tsv
+expect_rc 0
+expect_out <<'EOF'
+line 1  #40 Priority: none → Next   already done
+line 2  #40 Status: none → Todo   already done
+Writes: 0
+Nothing to write.
+EOF
+# --check's count is exact.
+reset; jqs "$A40"; count_writes arch.tsv
+[[ $want -eq 3 && $got -eq 3 ]] || problem "--check said $want writes; the run made $got"
+
+scenario "69 a line already done on an archived card only unarchives it (#125)"
+jqs "$A40"
+tsv arch.tsv '40|Priority|none|Later'
+rs arch.tsv --check
+expect_rc 0
+expect_out <<'EOF'
+line 1  #40 Priority: none → Later   will unarchive its card (it already has Later)
+Writes: 1
+EOF
+rs arch.tsv
+expect_rc 0
+expect_out <<'EOF'
+line 1  #40 Priority: none → Later   will unarchive its card (it already has Later)
+Writes: 1
+
+line 1  #40 Priority: none → Later   unarchived its card (it already had Later)
+
+Applied 1, already done 0, moved 0.
+EOF
+expect_writes <<<'item-unarchive #40'
+clear_log; rs arch.tsv
+expect_rc 0
+expect_out <<'EOF'
+line 1  #40 Priority: none → Later   already done
+Writes: 0
+Nothing to write.
+EOF
+
+scenario "70 a stop after an unarchive warns that a rerun may show its card's values as moved (#125)"
+jqs "$A40"
+tsv arch.tsv '40|Priority|none|Next' '40|Status|none|Todo'
+STUB_FAIL_AT=1 rs arch.tsv
+expect_rc 1
+expect_out <<EOF
+$ARCH_CHECK
+
+roadmap.sh: gh project failed: HTTP 403: You have exceeded a secondary rate limit.
+$REFUSAL
+Stopped. Not applied:
+  line 1  #40 Priority: none → Next
+  line 2  #40 Status: none → Todo
+$RERUN
+EOF
+expect_writes </dev/null
+# Nothing was unarchived, so the rerun is the whole run.
+unset STUB_FAIL_AT; clear_log; rs arch.tsv
+expect_rc 0
+expect_writes <<'EOF'
+item-unarchive #40
+item-edit #40 Priority=Next
+item-edit #40 Status=Todo
+EOF
+reset; jqs "$A40"
+STUB_FAIL_AT=2 rs arch.tsv
+expect_rc 1
+expect_out <<EOF
+$ARCH_CHECK
+
+roadmap.sh: gh project failed: HTTP 403: You have exceeded a secondary rate limit.
+$REFUSAL
+Stopped. Not applied:
+  line 1  #40 Priority: none → Next
+  line 2  #40 Status: none → Todo
+This run unarchived #40's card, which kept the values it had when it was archived. If a rerun shows a line for #40 as moved to one of them, that's the archived card's value, not a person's.
+$RERUN
+EOF
+expect_writes <<<'item-unarchive #40'
+# The documented limit: once the card is back, a rerun can't tell its old values from a person's.
+unset STUB_FAIL_AT; clear_log; rs arch.tsv --check
+expect_out <<'EOF'
+line 1  #40 Priority: none → Next   moved: it's now Later
+line 2  #40 Status: none → Todo   moved: it's now Done
+Writes: 0
+EOF
+
+scenario "71 an archived card whose value moved isn't unarchived; one whose value matches is (#125)"
+jqs "$A40"
+tsv arch.tsv '40|Priority|Now|Next'
+rs arch.tsv
+expect_rc 0
+expect_out <<'EOF'
+line 1  #40 Priority: Now → Next   moved: it's now Later
+Writes: 0
+Nothing to write.
+Moved since the list was read, so not applied; ask the owner about these:
+  line 1  #40 Priority: Now → Next (now Later)
+EOF
+expect_writes </dev/null
+expect_state '.issues["40"].archived' 'true'
+tsv arch.tsv '40|Priority|Later|Next' '12|Priority|Later|Now'
+rs arch.tsv
+expect_rc 0
+expect_out <<'EOF'
+line 1  #40 Priority: Later → Next   will change (2 writes: unarchives its card first)
+line 2  #12 Priority: Later → Now   will change
+Writes: 3
+
+line 1  #40 Priority: Later → Next   applied (its card was archived: unarchived it)
+line 2  #12 Priority: Later → Now   applied
+
+Applied 2, already done 0, moved 0.
+EOF
+expect_writes <<'EOF'
+item-unarchive #40
+item-edit #40 Priority=Next
+item-edit #12 Priority=Now
+EOF
+expect_paced
+# A moved line counts no unarchive, so the next line on that card does, in --check and the run alike.
+reset; jqs "$A40"
+tsv arch.tsv '40|Priority|Now|Next' '40|Status|none|Todo'
+rs arch.tsv --check
+expect_out <<'EOF'
+line 1  #40 Priority: Now → Next   moved: it's now Later
+line 2  #40 Status: none → Todo   will change (2 writes: unarchives its card first; it holds Done)
+Writes: 2
+EOF
+count_writes arch.tsv
+[[ $want -eq 2 && $got -eq 2 ]] || problem "--check said $want writes; the run made $got"
+expect_state '[.issues["40"].archived, .issues["40"].fields]' '[false,{"Status":"Todo","Priority":"Later"}]'
+
+scenario "72 each new goal names the open goals it will be listed after (#140)"
+jq '.milestones[1].state = "closed" | .milestones += [{"number":3,"title":"Old","state":"closed"}]' "$STUB_STATE" >s && mv s "$STUB_STATE"
+tsv goals.tsv 'new-goal|First new' 'goal|Second wave|closed|open' 'new-goal|kit proven' 'new-goal|Second new'
+rs goals.tsv --check
+expect_rc 0
+expect_out <<'EOF'
+line 1  new goal "First new"   will change
+line 3  new goal "kit proven"   already done
+line 4  new goal "Second new"   will change
+line 2  goal "Second wave": closed → open   will change
+New goal "First new" will be listed after the open goals "kit proven" and "Second wave", and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up.
+New goal "Second new" will be listed after the open goals "kit proven", "Second wave" and "First new", and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up.
+Writes: 3
+EOF
+expect_writes </dev/null
+# One open goal is named alone; with none open, there's nothing to warn about.
+tsv goals.tsv 'new-goal|First new'
+rs goals.tsv --check
+expect_out <<'EOF'
+line 1  new goal "First new"   will change
+New goal "First new" will be listed after the open goal "kit proven", and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up.
+Writes: 1
+EOF
+jq '.milestones[0].state = "closed"' "$STUB_STATE" >s && mv s "$STUB_STATE"
+rs goals.tsv --check
+expect_out <<'EOF'
+line 1  new goal "First new"   will change
+Writes: 1
+EOF
+# A goal the file closes isn't named; one whose close is held is (scenario 20).
+reset
+tsv goals.tsv 'new-goal|First new' '18|milestone|Second wave|kit proven' 'goal|Second wave|open|closed'
+rs goals.tsv --check
+expect_out <<'EOF'
+line 1  new goal "First new"   will change
+line 2  #18 milestone: Second wave → kit proven   will change
+line 3  goal "Second wave": open → closed   will change
+New goal "First new" will be listed after the open goal "kit proven", and can't be moved once it's created. To work on it sooner, give its issues a higher Priority and move their cards up.
+Writes: 3
+EOF
 
 finish
 echo

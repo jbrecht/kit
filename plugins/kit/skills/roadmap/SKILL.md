@@ -97,10 +97,18 @@ from the plan. Search for duplicates first (`gh issue list --state all --search 
 Then:
 ```bash
 gh issue create --title "…" --label enhancement,<area> --milestone "<Goal>" --body-file body.md
-roadmap.sh set N Status Todo        # adds it to the Project if needed
+roadmap.sh set N Status Todo        # adds it to the Project, or unarchives its card, if needed
 roadmap.sh set 3 4 5 Status Todo    # several issues in one call: ids looked up once, writes paced
 ```
 Leave Priority empty for the owner, and tell them it's waiting for one.
+
+**An archived card:** a reopened issue whose card was archived shows in `plan` and `facts` as
+not on the board, but its card still exists and keeps the values it had. `set`, `claim` and
+`apply` unarchive that card before writing to it, so the write lands where the board shows it,
+and say they did; `apply --check` counts the unarchive as a write. That goes for a closed
+issue's archived card too. `claim` prints the Status it found on an archived card as `none`, as
+`plan` showed it, and names the value the card held, so undoing the claim with `Todo` doesn't
+put that old value back on the board.
 
 **Issue body format:**
 ```markdown
@@ -176,9 +184,11 @@ goal	kit proven	open	closed
   than reported as moved. A `close` line may carry a fifth column, a comment posted just after
   the close. Each issue and field, and each goal, gets one line: a file that repeats one is
   refused.
-- A `new-goal` line creates a milestone. New goals come last, after every existing goal, since
-  a milestone's number is its place in the order; to put one earlier, the owner reorders the
-  goals by hand.
+- A `new-goal` line creates a milestone. A new goal lands last, after every existing goal, and
+  stays there: a milestone's number is its place in the order, and GitHub can't reorder
+  milestones, not even in the Goals view with its sort set to Manual. To work on a new goal
+  sooner, its issues' Priority and card order carry the sequence. `apply` says, for each new
+  goal, which open goals it will be listed after.
 - A `goal` line closes an existing goal (`open` → `closed`) or reopens one (`closed` →
   `open`), by title. A close runs after every issue line, so the issues it empties have
   already moved. If issues or PRs are still open in the goal then, the run leaves it open and
@@ -202,7 +212,12 @@ lists it at the end, for the owner to look at again. The exception is a card thi
 the board's own "item added" workflow may set a field on it (Status to Todo, say), so a value
 that appears there counts as the board's, the approved value is written over it, and the
 output says so. `--check` can't know what the workflow sets, so its write count is an upper
-bound for files that add cards. A line that already has its new value
+bound for files that add cards. An archived card is the other exception: `plan` showed the
+issue as off the board, so a line written from it says `none`, and a value the card held when
+it was archived counts as its leftover, not a move. The run unarchives the card, writes the
+approved value over it, and says so. A line on an archived card that already has its new value
+only unarchives the card. Once a run has unarchived a card, a rerun can't tell its leftovers
+from a person's change, so a stop after an unarchive says so. A line that already has its new value
 counts as done, so after a refusal you rerun the same file and nothing is written twice. It
 stops at the first call that fails, lists the lines it didn't apply and, when GitHub refused
 the call, prints the reset times. It can't change card order; the owner drags cards on the board. On a Project whose workflows
