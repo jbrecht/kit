@@ -78,6 +78,7 @@ Commit, run `git fetch origin` (the gate doesn't fetch: it scopes the diff from 
 - which reviewers the person chose, and when (step 1's question, a kickoff line, or again at step 4), so a smaller set than recommended reads as their decision, not a gap;
 - each re-run the person declined;
 - each decision a reviewer put to the person, and the person's answer;
+- when qa-engineer ran, each mutation it handed back (the test and the mutation), whether you ran it, and the result: the test went red, or it stayed green and what became of that finding (fixed, proposed for filing or dropped). For one you didn't run, the person's decision to skip it, or, on a change they kept uncommitted, that the list went to them and what they answered. If it handed back none, say so;
 - when code-reviewer didn't run, what `kit:review`'s docs check searched and changed.
 
 The gate works out what changed after each read itself, from the commits. Continue only on GO. A NO-GO comes back to you: fix it in its own commit (naming its issue, with several), then, unless the fix is trivial by `kit:review`'s tiers, ask in one line about re-running each reviewer whose read predates it, recommending the one whose area it touched (as in `kit:review`'s step 4). Pass the ones the person declines to the gate, then fetch again and re-run it.
