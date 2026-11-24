@@ -22,6 +22,15 @@ The design lives in claude-kit, John's private setup repo: `docs/architecture.md
 - `tests/scope/run.sh` runs `scope.sh` against scratch repos with a local bare origin: what it prints, the base it resolves or refuses, and that a hostile checkout or argument can't make it run code, write, fetch or forge a line. It also checks that every reviewer core calls it and none fetches. A change to `scope.sh` runs it under `/bin/bash` and adds a case for what it changes. The `Scope script` check (`.github/workflows/scope.yml`) runs it on macOS and Linux for a PR that touches the script, the agents or the tests.
 - Tests live outside `plugins/kit/`: everything in there ships to every repo that uses kit.
 
+## Adding an agent
+
+A role becomes a kit agent only when it passes both parts of this test. Apply it to a proposal before writing a core, whoever proposes it:
+
+1. **A second repo needs it.** Until one does, it stays an agent in the repo that has it, in that repo's `.claude/agents/`, however general its brief.
+2. **It needs a fresh context or an independent second opinion.** If it needs neither, it's a skill, which the main thread loads or a repo names under `kit:do-issue`'s `## Implementing` heading. An implementer such as a frontend engineer fails here: `kit:do-issue` keeps implementation in the main thread.
+
+A role that passes is still written as a general brief, with each repo's specifics in its extension.
+
 ## Writing cores
 
 - Write for whoever is driving: "the person you're working for", never "John". Jen and other collaborators run these agents.
