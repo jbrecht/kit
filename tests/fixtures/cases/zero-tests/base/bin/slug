@@ -1,0 +1,5 @@
+#!/bin/sh
+# slug TEXT: prints TEXT lowercased, with each run of other characters turned into one hyphen.
+set -eu
+[ $# -eq 1 ] || { echo "usage: slug TEXT" >&2; exit 2; }
+printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9\n' '-'

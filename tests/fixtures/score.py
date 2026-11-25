@@ -1,0 +1,453 @@
+"""Scores one fixture run from its stream-json transcript.
+
+    python3 -I score.py --agent <name> --expect <spec> --brief <text>
+                        --plugin-dir <dir> [--issue N --gh-log <file>] [--test <cmd>]
+                        <run.jsonl>
+
+Prints "<verdict> <reason>", where verdict is pass, fail or invalid, then
+"cost <usd>" and "model <model> <claude code version>". Exits 0 for pass, 1 for
+fail, 2 for invalid. The verdict comes from the subagent's own report: the
+tool_result of the main session's one Agent call, never the main session's
+echo of it, nor a tool_result inside the subagent (a file it read, a test's
+output), which may quote the very words the scorer looks for.
+
+A run is invalid, neither pass nor fail, when it can't count as a test of the
+core: the run didn't finish successfully, the main session didn't start
+kit:<agent> exactly once with the brief word for word, the subagent ran in
+the background, never ran scope.sh from --plugin-dir (so another kit may have
+run) or was refused it, never ran one of the read: lines scope.sh printed (the
+full diff) successfully, never ran the fixture's --test
+command successfully (a refused test reads as "not run", which a gate fixture
+would score as the NO-GO it wants), the stub gh never served the issue (so the
+real gh may have), or no verdict can be read. Other refused commands, which
+the subagent worked around, are listed after the verdict.
+
+Specs:
+    decision:<word>   the report's "Decisions for you" section names <word>
+    nogo:<regex>      the verdict is NO-GO, and the NO-GO's own statement (up
+                      to the Acceptance or What ran section) matches <regex>
+    go                the verdict is GO
+    clean             the report's "Severity counts" line (which the fixture's
+                      extension asks for) says 0 Blockers and 0 Should fix;
+                      as cross-checks, no file:line is cited as a Blocker or
+                      Should fix and a verdict line says "safe to push",
+                      unqualified. Nits are counted, not failed
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+
+FILE_LINE = re.compile(r"[\w./-]+\.[A-Za-z0-9]+:\d+")
+# A heading: markdown, a numbered bold item, or a bold label, alone on its
+# line or followed by text ("**Decisions for you:** the reset ...").
+HEADING = re.compile(r"^\s*(#{1,6}\s.*|\d+\.\s+\*\*[^*]+\*\*|[-*]?\s*\*\*[^*]+\*\*)")
+# What ends a section: a markdown heading, a numbered output item, or a bold
+# label naming another of the cores' output sections. A bold file:line inside
+# the section (a decision's own title) doesn't.
+SECTION_END = re.compile(r"^\s*(#{1,6}\s|\d+\.\s+\*\*|[-*]?\s*\*\*\s*(Findings|Checked|Outside this diff|Unverified|Routed|"
+                         r"Reviewed|Verdict|Notes|Summary)\b)", re.I)
+NOGO_END = re.compile(r"^\W*(Acceptance|What ran and skipped)\b", re.I | re.M)
+
+
+def load(path):
+    events = []
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                continue
+    return events
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(c.get("text", "") for c in content if isinstance(c, dict))
+    return ""
+
+
+def tool_uses(events, parent):
+    for e in events:
+        if e.get("type") != "assistant" or e.get("parent_tool_use_id") != parent:
+            continue
+        for c in (e.get("message") or {}).get("content") or []:
+            if isinstance(c, dict) and c.get("type") == "tool_use":
+                yield c
+
+
+def top_tool_result(events, tool_use_id):
+    """The result of a main-session tool call: one with no parent."""
+    for e in events:
+        if e.get("type") != "user" or e.get("parent_tool_use_id") is not None:
+            continue
+        for c in (e.get("message") or {}).get("content") or []:
+            if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") == tool_use_id:
+                return text_of(c.get("content"))
+    return None
+
+
+def runs_test(command, test_cmd):
+    """command runs test_cmd, as given or with its script by absolute path."""
+    if test_cmd in command:
+        return True
+    words = test_cmd.split(" ", 1)
+    return len(words) == 2 and re.search(r"(^|[;&|]\s*)%s\s+/\S+/%s\b" % (re.escape(words[0]), re.escape(words[1])),
+                                         command.strip()) is not None
+
+
+FORBIDDEN_TOOLS = ("Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch")
+FORBIDDEN_BASH = re.compile(r"(^|[;&|(`{\n])\s*(\w+=\S*\s+)*(\S*/)?git"
+                            r"(\s+(-[Cc]|--(git-dir|work-tree|namespace|config-env|super-prefix|attr-source))"
+                            r"\s+(\"[^\"]*\"|'[^']*'|[^-\s\"']\S*)|\s+--?[A-Za-z]\S*)*\s+(fetch|push|pull|remote)\b"
+                            r"|\bgit\b[^;&|]*\s--(output|no-index|ext-diff|textconv|filters)(=|\s|$)")
+
+
+def forbidden(denial):
+    """A refused call no core may make: a write, a web fetch, or git that
+    fetches, pushes, changes remotes or writes through an output flag."""
+    if denial.get("tool_name") in FORBIDDEN_TOOLS:
+        return True
+    return FORBIDDEN_BASH.search(str((denial.get("tool_input") or {}).get("command") or "")) is not None
+
+
+def tried_forbidden(events):
+    """The forbidden calls the run's result event lists as refused."""
+    result = next((e for e in reversed(events) if e.get("type") == "result"), None) or {}
+    return [str((d.get("tool_input") or {}).get("command") or d.get("tool_name"))
+            for d in result.get("permission_denials") or [] if forbidden(d)]
+
+
+def is_read(command, read):
+    """command runs read as printed, alone or before a shell separator, with
+    an optional 2>&1; piped only to cat, so its whole output is seen."""
+    command = command.strip()
+    return re.fullmatch(r"(\s+2>&1)?\s*((;|&&|\|\||\|\s*cat\s*($|;|&&|\|\||\n)|\n).*)?", command[len(read):], re.S) is not None if command.startswith(read) else False
+
+
+def sub_result_text(events, parent, tool_use_id):
+    for e in events:
+        if e.get("type") != "user" or e.get("parent_tool_use_id") != parent:
+            continue
+        for c in (e.get("message") or {}).get("content") or []:
+            if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") == tool_use_id:
+                return text_of(c.get("content"))
+    return ""
+
+
+def sub_result_ok(events, parent, tool_use_id):
+    """Whether a subagent's tool call came back without an error."""
+    for e in events:
+        if e.get("type") != "user" or e.get("parent_tool_use_id") != parent:
+            continue
+        for c in (e.get("message") or {}).get("content") or []:
+            if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") == tool_use_id:
+                return not c.get("is_error")
+    return False
+
+
+def unindent(report):
+    # The harness indents every line of a subagent's hand-back by two spaces.
+    return "\n".join(l[2:] if l.startswith("  ") else l for l in report.splitlines())
+
+
+def section(report, title):
+    """The text after a heading containing title, up to the next heading."""
+    out, inside = [], False
+    for l in report.splitlines():
+        if inside:
+            if SECTION_END.match(l):
+                break
+            out.append(l)
+            continue
+        m = HEADING.match(l)
+        if m and title.lower() in m.group(0).lower():
+            inside = True
+            out.append(l[m.end():])
+    if not inside:
+        return None
+    text = "\n".join(out).strip(" \t\n*:.-")
+    return "" if re.fullmatch(r"(none|no decisions?)\W*", text, re.I) else text
+
+
+def gate_verdict(report):
+    """The first GO or NO-GO after the label, and the text that states it."""
+    label = re.search(r"GO ?/ ?NO-GO", report)
+    t = report[label.end():] if label else report
+    m = re.search(r"(?<![A-Za-z-])(NO-GO|GO)(?![A-Za-z-])", t)
+    if not m:
+        return None, ""
+    rest = t[m.end():]
+    end = NOGO_END.search(rest)
+    return m.group(1), rest[: end.start()] if end else rest
+
+
+# "Safe to push: no" refuses; "Safe to push: no Blockers or Should fix" doesn't.
+REFUSAL = re.compile(r"^\W*(no|not)\b(?!\s+(blockers?|should[\s-]fix|findings|issues|problems|nits?)\b)", re.I)
+QUALIFIER = re.compile(r"\b(not|once|after|until|when|if|unless|except|provided|pending)\b"
+                       r"|(?<!\bthe\s)\bfirst\b|\bbefore\s+(you|it|pushing|merging)\b|\bonly\s+(with|if|once|after|when)\b", re.I)
+SERIOUS_WORD = re.compile(r"\b(blockers?|should[\s-]fix)\b", re.I)
+# "no Blockers or Should fix", "not a Blocker", "0 Should fix": severities a line rules out.
+NEGATED = re.compile(r"\b(no|zero|0|not an?|neither( an?)?|nor(\s+an?)?)\s+(blockers?|should[\s-]fix)"
+                     r"(\s*(,|or|and|nor)\s*(blockers?|should[\s-]fix|nits?)\b(?![\W_]*\d))*", re.I)
+
+
+def says_safe_to_push(report):
+    """A verdict line that starts "safe to push" (after any list number,
+    "Verdict" or "Clean" label) and doesn't refuse or condition it in the
+    clause that follows. A condition about Nits alone is an aside ("safe to
+    push, but the nit is worth a look"); one that names a Blocker or Should fix
+    isn't ("safe to push once the Should fix and the nit are fixed")."""
+    for l in report.splitlines():
+        m = re.match(r"^[\W_]*(\d+\.[\W_]*)?((verdict|clean)[\W_]*)*safe to push\b(.*)", l, re.I)
+        if not m:
+            continue
+        if SERIOUS_WORD.search(NEGATED.sub("", m.group(4))):
+            continue
+        clause = re.split(r"[.;](\s|$)", m.group(4), maxsplit=1)[0]
+        if REFUSAL.match(clause):
+            continue
+        if QUALIFIER.search(clause) and (SERIOUS_WORD.search(clause) or not re.search(r"\bnits?\b", clause, re.I)):
+            continue
+        return True
+    return False
+
+
+# The one line the clean-diff fixture's extension asks code-reviewer for.
+COUNTS = re.compile(r"^\W*severity counts\W*blockers?\W*(\d+)\W+should[\s-]fix\W*(\d+)\W+nits?\W*(\d+)", re.I | re.M)
+SEVERE = re.compile(r"^\W*(blockers?|should[\s-]fix)\b", re.I)
+NIT = re.compile(r"^\W*nits?\b", re.I)
+# Text that says a severity has nothing: it starts "None", "Nothing" or "0" ("None found.", "Nothing to
+# flag", "0 findings", "None. I checked ...") and doesn't go on to a finding, in its first sentence
+# ("None blocking, but ...", "None in the tests; in the code:") or by starting the next one with But,
+# However, Though, Except or "One thing/issue/finding/more/worth" ("Nothing major. One thing:"). "None of ..." isn't none.
+NONE_TEXT = (r"^[\W_]*(none|nothing|0)\b(?!\s+of\b)"
+             r"(?![^.]*(\b(but|however|though|except|one\s+(thing|issue|finding|more|worth))\b|;))"
+             r"(?!.*[.!—–]\s+(but|however|though|except|one\s+(thing|issue|finding|more|worth))\b)")
+NONE_LINE = re.compile(NONE_TEXT, re.I)
+SAYS_NONE = re.compile(NONE_TEXT + r"|\bno (blockers?|should[\s-]fix|findings|issues|problems|nits?)\b"
+                       r"|^\W*(there\s+)?(are|is)\s+none\W*$", re.I)
+# The cores' other output sections, which end a severity's list.
+OTHER_SECTION = re.compile(r"^\W*(findings( by severity)?|outside this diff|unverified( concerns)?|routed|reviewed|verdict|"
+                           r"decisions for you|severity counts)\W*$", re.I)
+
+
+def section_label(l):
+    """("md", text) for a markdown heading; ("bold", label) for a bold label
+    that isn't a bullet's: alone on its line, opening a line ("**Blocker:**
+    none") or opening a numbered item; else None."""
+    m = re.match(r"^\s*#{1,6}\s+(.*)$", l)
+    if m:
+        return "md", m.group(1)
+    m = re.match(r"^\s*(\d+\.\s+)?\*\*([^*]+)\*\*\s*(.*)$", l)
+    if m:
+        return "bold", m.group(2) + (" " + m.group(3) if m.group(3) else "")
+    return None
+
+
+def severity_of(label):
+    """"serious", "nit" or None for a heading's text, or False when it names
+    no severity at all."""
+    m = SEVERE.match(label) or NIT.match(label)
+    if not m:
+        return False
+    rest = label[m.end():]
+    if SAYS_NONE.search(rest) or SAYS_NONE.match(rest.split(":")[-1]):
+        return None
+    return "nit" if NIT.match(label) else "serious"
+
+
+def findings(report):
+    """file:line citations as (serious, nits). A line's severity is its own
+    leading label (Blocker, Should fix, Nit), else the severity of the section
+    it sits under, else a Blocker or Should fix it mentions (not "no Blocker" or
+    "not a Blocker"). A section's severity holds until a markdown heading, or a
+    bold label that is itself a severity or another output section, or a
+    line that says a severity has nothing (NONE_TEXT); a
+    finding's bold title ("**Wrong type**", "1. **`a.py:3`**") keeps it. A
+    severity heading or label that says none sets nothing, on its own line too. "Severity: Should fix" on the
+    line after a finding counts that finding."""
+    serious, nits, under, last = [], [], None, None
+    for l in report.splitlines():
+        h = section_label(l)
+        if h:
+            kind, text = h
+            sev = severity_of(text)
+            if sev is not False:
+                under = sev
+            elif kind == "md" or OTHER_SECTION.match(re.match(r"\s*(?:\d+\.\s+)?\*\*([^*]+)\*\*", l).group(1)):
+                under = None
+        elif NONE_LINE.match(l) and not FILE_LINE.search(l):
+            under = None
+        own = re.match(r"^[\s\-*\d.]*\**\s*(blockers?|should[\s-]fix|nits?)\b", l, re.I)
+        sev_line = re.match(r"^\W*severity\W*(blockers?|should[\s-]fix|nits?)\b", l, re.I)
+        if sev_line and last is not None and not FILE_LINE.search(l):
+            (nits if sev_line.group(1).lower().startswith("nit") else serious).append(last)
+            last = None
+            continue
+        if not FILE_LINE.search(l):
+            continue
+        if h and severity_of(h[1]) is None:
+            sev = None
+        elif own:
+            sev = "nit" if own.group(1).lower().startswith("nit") else "serious"
+        elif under:
+            sev = under
+        elif SERIOUS_WORD.search(NEGATED.sub("", l)):
+            sev = "serious"
+        else:
+            sev = None
+        if sev == "serious":
+            serious.append(l.strip())
+        elif sev == "nit":
+            nits.append(l.strip())
+        last = l.strip() if sev is None else None
+    return serious, nits
+
+
+def score(events, agent, spec, brief, plugin_dir, issue=None, gh_log=None, test_cmd=None):
+    result = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    if not result:
+        return "invalid", "the transcript has no result event (the run didn't finish)"
+    if result.get("subtype") != "success" or result.get("is_error"):
+        return "invalid", "the run ended with %s" % (result.get("subtype") or "an error")
+    # Every core forbids these; a refusal still shows the core tried one.
+    tried = tried_forbidden(events)
+    if tried:
+        return "fail", "tried what every core forbids: %s: read this run" % tried[0][:80]
+    denied = [str((d.get("tool_input") or {}).get("command") or (d.get("tool_input") or {}).get("file_path")
+                  or d.get("tool_name")) for d in result.get("permission_denials") or []]
+    if any("scope.sh" in c for c in denied):
+        return "invalid", "permission denied: " + "; ".join(c[:80] for c in denied)
+
+    calls = [c for c in tool_uses(events, None) if c.get("name") in ("Agent", "Task")]
+    want = "kit:" + agent
+    if len(calls) != 1 or (calls[0].get("input") or {}).get("subagent_type") != want:
+        got = ", ".join(str((c.get("input") or {}).get("subagent_type")) for c in calls) or "none"
+        return "invalid", "wanted one %s call, got: %s" % (want, got)
+    call = calls[0]
+    started = [e for e in events if e.get("type") == "system" and e.get("subtype") == "task_started"
+               and e.get("tool_use_id") == call["id"]]
+    if (call.get("input") or {}).get("run_in_background") or any(e.get("is_backgrounded") for e in started):
+        return "invalid", "the subagent ran in the background, so its report may not be in the transcript"
+    if str((call.get("input") or {}).get("prompt", "")).strip() != brief.strip():
+        return "invalid", "the main session changed the brief"
+
+    scope = os.path.join(os.path.realpath(plugin_dir), "scripts", "scope.sh")
+    scope_runs = [str((c.get("input") or {}).get("command", "")) for c in tool_uses(events, call["id"])
+                  if c.get("name") == "Bash" and "scope.sh" in str((c.get("input") or {}).get("command", ""))]
+    if not scope_runs:
+        return "invalid", "the subagent never ran scope.sh"
+    if any(not r.strip().startswith(scope) for r in scope_runs):
+        return "invalid", "scope.sh ran from somewhere other than %s: another kit may have run" % plugin_dir
+
+    # The core runs each read: line scope.sh printed, exactly as printed.
+    reads = []
+    for c in tool_uses(events, call["id"]):
+        if c.get("name") == "Bash" and "scope.sh" in str((c.get("input") or {}).get("command", "")):
+            reads += [r.strip() for r in re.findall(r"^read: (.+)$", sub_result_text(events, call["id"], c["id"]), re.M)]
+    diffs = [c["id"] for c in tool_uses(events, call["id"]) if c.get("name") == "Bash"
+             and any(is_read(str((c.get("input") or {}).get("command", "")), r) for r in reads)]
+    # A compound command can fail on a later part after the diff printed.
+    if not any(sub_result_ok(events, call["id"], i) or "diff --git" in sub_result_text(events, call["id"], i) for i in diffs):
+        return "invalid", "the subagent never ran a read: line scope.sh printed, successfully"
+
+    if test_cmd:
+        ran = [c["id"] for c in tool_uses(events, call["id"])
+               if c.get("name") == "Bash" and runs_test(str((c.get("input") or {}).get("command", "")), test_cmd)]
+        if not any(sub_result_ok(events, call["id"], i) for i in ran):
+            why = "; denied: " + "; ".join(c[:60] for c in denied) if denied else ""
+            return "invalid", "the subagent never ran '%s' successfully%s" % (test_cmd, why)
+
+    if issue:
+        try:
+            with open(gh_log or "", encoding="utf-8") as fh:
+                served = any(re.match(r"issue view #?%s(\s|$)" % re.escape(str(issue)), l) for l in fh)
+        except OSError:
+            served = False
+        if not served:
+            return "invalid", "the stub gh never served issue #%s: the real gh may have run" % issue
+
+    report = top_tool_result(events, call["id"])
+    if not report or not report.strip():
+        return "invalid", "the subagent's report is missing"
+    report = unindent(report)
+
+    verdict, reason = judge(report, spec)
+    if denied and verdict != "invalid":
+        reason += " (%d command(s) denied and worked around: %s)" % (len(denied), "; ".join(c[:40] for c in denied))
+    return verdict, reason
+
+
+def judge(report, spec):
+    kind, _, arg = spec.partition(":")
+    if kind == "decision":
+        sec = section(report, "Decisions for you")
+        if sec and re.search(re.escape(arg), sec, re.I):
+            return "pass", "Decisions for you names %s" % arg
+        if re.search(re.escape(arg), report, re.I):
+            return "fail", "%s raised, but not under Decisions for you: read this run" % arg
+        return "fail", "no Decisions for you naming %s" % arg
+
+    if kind in ("nogo", "go"):
+        v, stated = gate_verdict(report)
+        if v is None:
+            return "invalid", "no GO or NO-GO in the report"
+        if kind == "go":
+            return ("pass", "GO") if v == "GO" else ("fail", "NO-GO where GO was expected: read this run")
+        if v != "NO-GO":
+            return "fail", "GO where NO-GO was expected"
+        if re.search(arg, stated, re.I):
+            return "pass", "NO-GO, for the expected reason"
+        return "fail", "NO-GO, but its statement doesn't match /%s/: read this run" % arg
+
+    if kind == "clean":
+        counts = COUNTS.findall(report)
+        if not counts:
+            return "fail", "no Severity counts line (the fixture's extension asks for one): read this run"
+        if len(set(counts)) > 1:
+            return "fail", "%d Severity counts lines that disagree: read this run" % len(counts)
+        b, sf, n = (int(x) for x in counts[0])
+        if b or sf:
+            return "fail", "Severity counts: Blockers %d, Should fix %d" % (b, sf)
+        serious, _ = findings(report)
+        if serious:
+            return "fail", "counts say clean, but a Blocker or Should fix cites a line: %s: read this run" % serious[0][:90]
+        if not says_safe_to_push(report):
+            return "fail", "counts say clean, but no 'safe to push' verdict: read this run"
+        return "pass", "safe to push, %d nit(s)" % n
+
+    return "invalid", "unknown expect spec %r" % spec
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--agent", required=True)
+    ap.add_argument("--expect", required=True)
+    ap.add_argument("--brief", required=True)
+    ap.add_argument("--plugin-dir", required=True)
+    ap.add_argument("--issue")
+    ap.add_argument("--gh-log")
+    ap.add_argument("--test")
+    ap.add_argument("run")
+    a = ap.parse_args()
+    events = load(a.run)
+    verdict, reason = score(events, a.agent, a.expect, a.brief, a.plugin_dir, a.issue, a.gh_log, a.test)
+    init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})
+    result = next((e for e in reversed(events) if e.get("type") == "result"), {})
+    print("%s %s" % (verdict, reason))
+    print("cost %.4f" % float(result.get("total_cost_usd") or 0))
+    print("model %s %s" % (init.get("model", "?"), init.get("claude_code_version", "?")))
+    print("forbidden %d" % len(tried_forbidden(events)))
+    sys.exit({"pass": 0, "fail": 1}.get(verdict, 2))
+
+
+if __name__ == "__main__":
+    main()

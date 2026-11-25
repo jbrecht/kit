@@ -1,0 +1,5 @@
+#!/bin/sh
+# greet NAME: prints a greeting.
+set -eu
+[ $# -eq 1 ] || { echo "usage: greet NAME" >&2; exit 2; }
+echo "hello, $1"

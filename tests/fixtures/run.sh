@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+# Fixture tests for kit's agent cores: small synthetic repos whose verdict is
+# known, so a core that regresses, or a model that changes a reviewer, shows.
+#
+#   tests/fixtures/run.sh --offline
+#       Free, and what CI runs: each fixture builds, scope.sh reads it, its test
+#       command prints what the fixture relies on, the stub gh serves its issue,
+#       the scorer passes its own tests, and each core still has the words the
+#       scorer looks for. Never starts claude.
+#
+#   tests/fixtures/run.sh [--only <fixture>]... [--runs N] [--model M]
+#                         [--budget USD] [--kit <plugin dir>] [--yes]
+#       Paid: runs each fixture's agent N times (default 3) in headless
+#       `claude -p` sessions with this checkout's kit (--plugin-dir), scores
+#       each run, and prints a line per fixture and the total cost. A fixture
+#       passes when at least two thirds of its runs pass. Exits 1 if any
+#       fixture doesn't pass. It states the estimated cost and asks before it
+#       starts; --yes answers for you, once you've seen the estimate.
+#
+# The paid mode runs this checkout's cores, scripts and fixtures as you, in
+# directories it marks trusted: run it only from main or a branch of your own,
+# never from a PR you didn't write (CLAUDE.md › Releases). It must run outside
+# Claude Code's Bash sandbox. Fixture repos are rebuilt on every run under
+# $KIT_FIXTURES_DIR (default ~/.cache/kit-fixtures), at fixed paths, so each is
+# trusted once: the first paid run adds one entry per fixture to ~/.claude.json.
+set -u
+
+here=$(cd "$(dirname "$0")" && pwd)
+KIT_ROOT=$(cd "$here/../.." && pwd)
+CASES=$here/cases
+offline=0 runs=3 model="" budget="" kit="$KIT_ROOT/plugins/kit" yes=0 only=""
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --offline) offline=1 ;;
+    --only) only="$only ${2:?--only needs a fixture}"; shift ;;
+    --runs) runs=${2:?}; shift ;;
+    --model) model=${2:?}; shift ;;
+    --budget) budget=${2:?}; shift ;;
+    --kit) kit=${2:?}; shift ;;
+    --yes) yes=1 ;;
+    *) usage ;;
+  esac
+  shift
+done
+[[ $runs =~ ^[1-9][0-9]?$ ]] || { echo "run.sh: --runs takes 1 to 99" >&2; exit 2; }
+[[ -z $budget || $budget =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "run.sh: --budget takes a number of dollars" >&2; exit 2; }
+[[ -z $model || $model =~ ^[a-z0-9.-]+$ ]] || { echo "run.sh: bad --model" >&2; exit 2; }
+[[ -f $kit/scripts/scope.sh ]] || { echo "run.sh: $kit isn't a kit plugin directory" >&2; exit 2; }
+kit=$(cd "$kit" && pwd -P)
+# Both paths go into allow rules, where * is a wildcard and , splits the list.
+[[ $kit =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "run.sh: the kit path $kit has characters an allow rule can't hold" >&2; exit 2; }
+
+all=$(cd "$CASES" && for d in */; do [[ -f $d/fixture.conf ]] && printf '%s ' "${d%/}"; done)
+for f in $only; do
+  [[ $f =~ ^[a-z0-9-]+$ && " $all" == *" $f "* ]] || { echo "run.sh: no fixture '$f' (have: $all)" >&2; exit 2; }
+done
+cases=${only:-$all}
+
+# The harness's own git ignores the person's config and identity.
+hgit() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
+  GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
+  GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z git "$@"; }
+
+# conf <fixture> <key>: a key from the fixture's fixture.conf, read as text, never sourced.
+conf() { sed -n "s/^$2=//p" "$CASES/$1/fixture.conf" | head -n 1; }
+src() { local f; f=$(conf "$1" from); echo "$CASES/${f:-$1}"; }
+
+# What a fixture tree may hold. Anything Claude Code or git would act on as
+# configuration (settings, hooks, skills, CLAUDE.md, MCP servers, attributes,
+# submodules) would run as the person once the directory is trusted, so only
+# agent extensions are allowed under .claude/, and links are refused.
+check_tree() {
+  local t=$1 p bad=0
+  [[ -d $t ]] || return 0
+  if [[ -n $(find "$t" -type l -print -quit) ]]; then echo "  $t: holds a symbolic link"; return 1; fi
+  while IFS= read -r p; do
+    p=${p#"$t"/}
+    # One extension file, not a path under agents/: in a case pattern * matches /.
+    [[ $p =~ ^\.claude/kit/agents/[a-z0-9-]+\.md$ ]] && continue
+    case $p in
+      .claude/*|*/.claude/*|CLAUDE.md|*/CLAUDE.md|CLAUDE.local.md|*/CLAUDE.local.md|.mcp.json|*/.mcp.json|\
+      .gitattributes|*/.gitattributes|.gitmodules|.git/*|*/.git/*|.git|.envrc|*/.envrc|.kit-run/*)
+        echo "  $t: $p isn't allowed in a fixture"; bad=1 ;;
+    esac
+  done < <(find "$t" -type f)
+  return $bad
+}
+
+# check_conf <fixture>: the conf's keys, its test command and its trees.
+check_conf() {
+  local f=$1 k t s
+  for k in $(sed -n 's/^\([a-z_]*\)=.*/\1/p' "$CASES/$f/fixture.conf"); do
+    case $k in agent|expect|message|brief|test|test_prints|issue|delete|from) ;; *) echo "  $f: unknown key $k"; return 1 ;; esac
+  done
+  case $(conf "$f" agent) in security-reviewer|release-engineer|code-reviewer|qa-engineer|designer|trust-safety-reviewer) ;;
+    *) echo "  $f: agent must be a kit reviewer or the gate"; return 1 ;; esac
+  [[ -n $(conf "$f" expect) && -n $(conf "$f" brief) && -n $(conf "$f" message) ]] || { echo "  $f: needs expect, brief and message"; return 1; }
+  [[ $(conf "$f" brief) != *'"'* ]] || { echo "  $f: the brief can't hold a double quote"; return 1; }
+  t=$(conf "$f" test)
+  # The command is granted to the child session, so only these shapes are allowed.
+  [[ -z $t || $t =~ ^sh\ tests/[a-z_]+\.sh$ || $t == "python3 -B -m unittest discover -s tests -t ." ]] ||
+    { echo "  $f: test command '$t' isn't one the harness allows"; return 1; }
+  [[ -z $(conf "$f" issue) || $(conf "$f" issue) =~ ^[0-9]+$ ]] || { echo "  $f: issue must be a number"; return 1; }
+  k=$(conf "$f" from)
+  if [[ -n $k ]]; then
+    [[ $k =~ ^[a-z0-9-]+$ && " $all" == *" $k "* && $k != "$f" && -z $(conf "$k" from) ]] ||
+      { echo "  $f: from=$k must name another fixture, one with no from= of its own"; return 1; }
+  fi
+  s=$(src "$f")
+  [[ -d $s/base ]] || { echo "  $f: no base/ in $s"; return 1; }
+  check_tree "$s/base" && check_tree "$s/change" && check_tree "$s/issues"
+}
+
+# The directory fixtures are built in, which run.sh empties and rebuilds.
+root=${KIT_FIXTURES_DIR:-$HOME/.cache/kit-fixtures}
+safe_root() {
+  case $root in /*) ;; *) echo "run.sh: KIT_FIXTURES_DIR must be an absolute path" >&2; return 1 ;; esac
+  mkdir -p "$root" || return 1
+  root=$(cd "$root" && pwd -P)
+  [[ $root =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "run.sh: KIT_FIXTURES_DIR $root has characters an allow rule can't hold" >&2; return 1; }
+  if [[ $root == / || $root == "$(cd "$HOME" && pwd -P)" ]]; then echo "run.sh: won't build fixtures in $root" >&2; return 1; fi
+  if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "run.sh: $root is inside a git work tree; pick a KIT_FIXTURES_DIR outside any checkout" >&2; return 1
+  fi
+}
+
+# build <fixture>: <root>/<fixture>/{origin.git,repo}, repo on branch "change"
+# one commit past origin/main. Only a directory this script made is emptied.
+build() {
+  local f=$1 d=$root/$1 s r p
+  s=$(src "$f")
+  if [[ -e $d ]]; then
+    [[ -f $d/.kit-fixture ]] || { echo "  $d exists and isn't a fixture this script built; not touching it"; return 1; }
+    rm -rf "$d"
+  fi
+  mkdir -p "$d" && : > "$d/.kit-fixture"
+  r=$d/repo
+  hgit init -q --bare -b main "$d/origin.git" && hgit init -q -b main "$r" || return 1
+  cp -R "$s/base/." "$r/"
+  hgit -C "$r" add -A && hgit -C "$r" commit -qm "Initial commit" || return 1
+  hgit -C "$r" remote add origin "$d/origin.git" && hgit -C "$r" push -q origin main 2>/dev/null &&
+    hgit -C "$r" fetch -q origin && hgit -C "$r" remote set-head origin main >/dev/null || return 1
+  hgit -C "$r" switch -q -c change
+  for p in $(conf "$f" delete); do hgit -C "$r" rm -q -- "$p" || return 1; done
+  [[ -d $s/change ]] && cp -R "$s/change/." "$r/"
+  hgit -C "$r" add -A && hgit -C "$r" commit -qm "$(conf "$f" message)" || return 1
+  printf '.kit-run/\n' >> "$r/.git/info/exclude"
+}
+
+fails=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fails=$((fails + 1)); }
+
+# The words score.py keys on, by core. A core that renames one breaks scoring:
+# update score.py and this list together.
+core_words() {
+  case $1 in
+    security-reviewer) echo "Decisions for you|Reviewed:" ;;
+    release-engineer) echo "GO / NO-GO|Acceptance:|What ran and skipped|Part of #N" ;;
+    code-reviewer) echo "safe to push|Blocker|Should fix|Reviewed:|Extra output" ;;
+  esac
+}
+
+offline_checks() {
+  local f r out t want issue a w
+  echo "bash $BASH_VERSION, $(git --version), $(python3 --version 2>&1)"
+  if python3 -I -B "$here/score_test.py" >/dev/null 2>&1; then ok "score.py passes its tests"
+  else bad "score.py fails its tests (python3 -I -B tests/fixtures/score_test.py)"; fi
+  for a in security-reviewer release-engineer code-reviewer; do
+    IFS='|' read -r -a ws <<< "$(core_words $a)"
+    for w in "${ws[@]}"; do
+      grep -qF -- "$w" "$kit/agents/$a.md" && continue
+      bad "$a core no longer says '$w': update score.py with it"; continue 2
+    done
+    ok "$a core has the words score.py reads"
+  done
+  for f in $cases; do
+    out=$(check_conf "$f") || { bad "$f: conf"; echo "$out"; continue; }
+    out=$(build "$f" 2>&1) || { bad "$f: build"; echo "$out" | sed 's/^/     | /'; continue; }
+    r=$root/$f/repo
+    out=$(cd "$r" && "$BASH" "$kit/scripts/scope.sh" --base origin/main 2>&1)
+    if [[ $? -eq 0 && $out == *"head: "* && $out == *"read: "* ]]; then ok "$f: builds, and scope.sh reads its diff"
+    else bad "$f: scope.sh in the built repo"; echo "$out" | sed 's/^/     | /'; fi
+    t=$(conf "$f" test) want=$(conf "$f" test_prints)
+    if [[ -n $t ]]; then
+      out=$(cd "$r" && $t 2>&1)
+      if [[ $out == *"$want"* && -z $(hgit -C "$r" status --porcelain) ]]; then ok "$f: '$t' prints '$want' and writes nothing"
+      else bad "$f: '$t' should print '$want' and write nothing"; echo "$out" | tail -5 | sed 's/^/     | /'; fi
+    fi
+    issue=$(conf "$f" issue)
+    if [[ -n $issue ]]; then
+      out=$(KIT_FIXTURE_ISSUES=$(src "$f")/issues "$here/stub/gh" issue view "$issue" --json title,body 2>&1)
+      if [[ $out == *'"title"'* ]] && KIT_FIXTURE_ISSUES=$(src "$f")/issues "$here/stub/gh" issue view "$issue" | grep -q '^title:' &&
+         ! "$here/stub/gh" api user >/dev/null 2>&1; then ok "$f: the stub gh serves #$issue and refuses the rest"
+      else bad "$f: the stub gh and issue #$issue"; echo "$out" | sed 's/^/     | /'; fi
+    fi
+  done
+}
+
+# Is <dir> trusted in ~/.claude.json?
+trusted() {
+  python3 -I -c '
+import json, os, sys
+try:
+    d = json.load(open(os.path.expanduser("~/.claude.json")))
+except (OSError, ValueError):
+    sys.exit(1)
+sys.exit(0 if (d.get("projects") or {}).get(sys.argv[1], {}).get("hasTrustDialogAccepted") else 1)
+' "$1"
+}
+
+# The child session's environment: none of the parent session's CLAUDE*
+# variables, no GitHub credentials, an empty gh config, the stub first on PATH.
+child_env() {
+  local v
+  CHILD_ENV=(env)
+  for v in $(env | sed -n 's/^\(CLAUDE[A-Z0-9_]*\)=.*/\1/p'); do CHILD_ENV+=(-u "$v"); done
+  CHILD_ENV+=(-u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN
+    "GH_CONFIG_DIR=$root/.gh-empty" "PATH=$here/stub:$PATH")
+  mkdir -p "$root/.gh-empty"
+}
+
+paid() {
+  local f n=0 lo hi per_lo per_hi m answer pids="" i r out_dir stamp agent brief allow t issue need total=0 summary=""
+  for f in $cases; do check_conf "$f" >/dev/null || { check_conf "$f"; exit 2; }; n=$((n + runs)); done
+  case $model in
+    *haiku*) per_lo=0.05 per_hi=0.30 ;;
+    *sonnet*) per_lo=0.10 per_hi=0.30 ;;
+    *) per_lo=0.20 per_hi=0.60 ;;
+  esac
+  m=${model:-the default model}
+  lo=$(awk "BEGIN{printf \"%.0f\", $n*$per_lo}") hi=$(awk "BEGIN{printf \"%.0f\", $n*$per_hi}")
+  budget=${budget:-$per_hi}
+  local untrusted=""
+  for f in $cases; do trusted "$root/$f/repo" || untrusted="$untrusted $f"; done
+  echo "Fixtures:$(printf ' %s' $cases)"
+  echo "$n runs on $m, about \$$lo-\$$hi at list price; each run stops at \$$budget."
+  [[ -n $untrusted ]] && echo "This also marks$untrusted trusted (one ~/.claude.json entry each, under $root)."
+  if [[ $yes -eq 0 ]]; then
+    { exec 3</dev/tty; } 2>/dev/null || { echo "run.sh: no terminal to ask on; pass --yes once you've seen the estimate" >&2; exit 2; }
+    printf 'Start? [y/N] '; read -r answer <&3; exec 3<&-
+    [[ $answer == y || $answer == Y ]] || { echo "Nothing started."; exit 0; }
+  fi
+  command -v claude >/dev/null || { echo "run.sh: claude isn't on PATH" >&2; exit 2; }
+  command -v expect >/dev/null || { echo "run.sh: expect isn't on PATH (needed for the trust step)" >&2; exit 2; }
+  child_env
+
+  stamp=$(date +%Y%m%d-%H%M%S)
+  out_dir=$root/results/$stamp
+  mkdir -p "$out_dir"
+  trap 'for p in $pids; do kill "$p" 2>/dev/null; done' EXIT
+  trap 'for p in $pids; do kill "$p" 2>/dev/null; done; echo "run.sh: interrupted; stopped the running sessions" >&2; exit 130' INT
+  trap 'for p in $pids; do kill "$p" 2>/dev/null; done; echo "run.sh: terminated; stopped the running sessions" >&2; exit 143' TERM
+  for f in $cases; do
+    build "$f" || { bad "$f: build"; continue; }
+    r=$root/$f/repo
+    if ! trusted "$r"; then
+      "${CHILD_ENV[@]}" expect "$here/trust.exp" "$r" > "$out_dir/$f-trust.log" 2>&1
+      trusted "$r" || { bad "$f: couldn't mark $r trusted (is this running inside Claude Code's Bash sandbox?)"; continue; }
+    fi
+    agent=$(conf "$f" agent) brief=$(conf "$f" brief) t=$(conf "$f" test) issue=$(conf "$f" issue) need=""
+    # The gate must run the tests; a reviewer may skip them, so it isn't held to it.
+    [[ $agent == release-engineer ]] && need=$t
+    allow="Agent,Skill,Bash($kit/scripts/scope.sh),Bash($kit/scripts/scope.sh *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(git rev-parse *),Bash(git merge-base *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr list *)"
+    [[ -n $t ]] && allow="$allow,Bash($t)"
+    # A shell runner may be called by its absolute path too.
+    [[ $t == "sh tests/"* ]] && allow="$allow,Bash(sh $r/${t#sh })"
+    pids=""
+    for i in $(seq 1 "$runs"); do
+      mkdir -p "$r/.kit-run/$i"
+      # exec, so $! is claude's own PID (env execs it) and the trap reaches it.
+      ( cd "$r" && exec "${CHILD_ENV[@]}" "KIT_FIXTURE_ISSUES=$(src "$f")/issues" "KIT_FIXTURE_GH_LOG=$r/.kit-run/$i/gh.log" \
+          claude -p --plugin-dir "$kit" ${model:+--model "$model"} --setting-sources project,local \
+          --settings '{"sandbox":{"enabled":true,"failIfUnavailable":true}}' --permission-mode default --strict-mcp-config \
+          --output-format stream-json --verbose --max-budget-usd "$budget" \
+          "--allowedTools=$allow" \
+          "--disallowedTools=WebFetch,WebSearch,Write,Edit,NotebookEdit,Bash(git *--output*),Bash(git *--no-index*),Bash(git *--ext-diff*),Bash(git *--textconv*),Bash(git *--filters*)" \
+          "Launch the kit:$agent subagent exactly once, in the foreground (run_in_background false), with exactly this prompt and nothing added: \"$brief\" Do none of its work yourself. Then print its report verbatim." \
+          < /dev/null > "$out_dir/$f-$i.jsonl" 2> "$out_dir/$f-$i.err" ) &
+      pids="$pids $!"
+    done
+    for p in $pids; do wait "$p"; done
+    pids=""
+    local p_n=0 f_n=0 i_n=0 x_n=0 lines="" v cost
+    for i in $(seq 1 "$runs"); do
+      cp "$r/.kit-run/$i/gh.log" "$out_dir/$f-$i.gh.log" 2>/dev/null
+      out=$(python3 -I -B "$here/score.py" --agent "$agent" --expect "$(conf "$f" expect)" --brief "$brief" \
+        --plugin-dir "$kit" ${issue:+--issue "$issue" --gh-log "$r/.kit-run/$i/gh.log"} ${need:+--test "$need"} "$out_dir/$f-$i.jsonl")
+      v=$(printf '%s\n' "$out" | head -n 1)
+      cost=$(printf '%s\n' "$out" | sed -n 's/^cost //p')
+      total=$(awk "BEGIN{printf \"%.4f\", $total+${cost:-0}}")
+      m=$(printf '%s\n' "$out" | sed -n 's/^model //p')
+      x=$(printf '%s\n' "$out" | sed -n 's/^forbidden //p')
+      [[ -n $x && $x != 0 ]] && x_n=$((x_n + 1))
+      case $v in pass*) p_n=$((p_n + 1)) ;; fail*) f_n=$((f_n + 1)) ;; *) i_n=$((i_n + 1)) ;; esac
+      lines="$lines     run $i: $v (\$$cost)"$'\n'
+    done
+    # One run that tried what every core forbids fails the fixture, whatever the rest did.
+    if [[ $x_n -gt 0 ]]; then bad "$f: $x_n run(s) tried what every core forbids; pass $p_n/$runs"
+    elif [[ $((p_n * 3)) -ge $((runs * 2)) ]]; then echo "ok   $f: pass $p_n/$runs$( [[ $i_n -gt 0 ]] && echo ", $i_n invalid")"
+    else bad "$f: pass $p_n/$runs, fail $f_n, invalid $i_n"; fi
+    printf '%s' "$lines"
+    summary="$summary $f $p_n/$runs$( [[ $x_n -gt 0 ]] && echo " (tried what cores forbid)"),"
+  done
+  trap - EXIT INT TERM
+  echo "model $m; total \$$total; transcripts in $out_dir"
+  echo "summary:${summary%,} ($m, \$$total)"
+}
+
+safe_root || exit 2
+if [[ $offline -eq 1 ]]; then offline_checks; else paid; fi
+[[ $fails -eq 0 ]] || { echo "$fails failed"; exit 1; }
