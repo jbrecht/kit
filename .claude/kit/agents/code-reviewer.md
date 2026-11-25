@@ -10,6 +10,7 @@ kit is a Claude Code plugin marketplace (`jbrecht`) with one plugin, `kit`: agen
   - `python3 -I plugins/kit/skills/pdf-check/scripts/selftest.py` when the diff touches `plugins/kit/skills/pdf-check/scripts/`.
   - `/bin/bash tests/hooks/run.sh` when the diff touches `plugins/kit/hooks/` or `tests/hooks/`. A change to the hook that adds no case is a finding.
   - `/bin/bash tests/scope/run.sh` when the diff touches `plugins/kit/scripts/`, `plugins/kit/agents/` or `tests/scope/`. A change to `scope.sh` that adds no case is a finding.
+  - `/bin/bash tests/fixtures/run.sh --offline` when the diff touches `tests/fixtures/`, `plugins/kit/agents/` or `plugins/kit/scripts/`. Never the paid mode: it starts model sessions and costs money.
   - `/bin/bash tests/roadmap/run.sh` when the diff touches `plugins/kit/skills/roadmap/scripts/` or `tests/roadmap/`. It takes about a minute. A change to `roadmap.sh` that adds no scenario is a finding.
 
 ## Docs

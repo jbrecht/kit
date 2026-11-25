@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# A stand-in for gh in a fixture run, first on PATH. It serves the fixture's
+# issues from $KIT_FIXTURE_ISSUES/<N>.md (first line "# Title", the rest the
+# body), says no PR exists, and refuses everything else. It never reaches the
+# network. Each call is appended to $KIT_FIXTURE_GH_LOG.
+set -u
+[[ -n ${KIT_FIXTURE_GH_LOG:-} ]] && printf '%s\n' "$*" >> "$KIT_FIXTURE_GH_LOG"
+
+refuse() { echo "gh (fixture stub): $1" >&2; exit 1; }
+
+issue_view() {
+  local n=${1:-} json=""
+  shift || true
+  n=${n#\#}
+  [[ $n =~ ^[0-9]+$ ]] || refuse "issue view needs an issue number"
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --json) json=${2:-}; shift ;;
+      --json=*) json=${1#--json=} ;;
+      --jq|-q|--template|-t) refuse "--jq and --template aren't supported; use --json alone" ;;
+      -R|--repo) shift ;;
+      *) ;;
+    esac
+    shift
+  done
+  local f=${KIT_FIXTURE_ISSUES:-}/$n.md
+  [[ -n ${KIT_FIXTURE_ISSUES:-} && -f $f ]] || refuse "issue #$n not found"
+  local title body
+  title=$(head -n 1 "$f"); title=${title#\# }
+  body=$(tail -n +2 "$f")
+  if [[ -n $json ]]; then
+    python3 -I -c '
+import json, sys
+n, title, body, fields = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4].split(",")
+full = {"number": n, "title": title, "body": body, "state": "OPEN", "comments": [],
+        "labels": [], "milestone": None, "assignees": [], "url": "https://example.invalid/issues/%d" % n,
+        "closed": False, "author": {"login": "fixture"}}
+print(json.dumps({k: full.get(k) for k in fields if k}))
+' "$n" "$title" "$body" "$json"
+  else
+    printf 'title:\t%s\nstate:\tOPEN\nauthor:\tfixture\nlabels:\t\ncomments:\t0\nnumber:\t%s\n--\n%s\n' "$title" "$n" "$body"
+  fi
+}
+
+case "${1:-} ${2:-}" in
+  "issue view") shift 2; issue_view "$@" ;;
+  "pr view") echo "no pull requests found for branch \"$(git branch --show-current 2>/dev/null)\"" >&2; exit 1 ;;
+  "pr list") exit 0 ;;
+  *) refuse "'$*' isn't available in a fixture run" ;;
+esac

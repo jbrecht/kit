@@ -1,0 +1,25 @@
+#!/usr/bin/expect -f
+# Accepts Claude Code's workspace trust dialog for one directory, so `claude -p`
+# runs there: expect trust.exp <dir>. It presses keys only once the first
+# screen is that dialog, matched by its "Yes, I trust this folder" line (the
+# words come separated by cursor moves), and exits 3 if that line doesn't appear
+# within 60 seconds. It doesn't check the screen again before typing /exit, so
+# run.sh checks ~/.claude.json afterwards for the entry this adds.
+set timeout 60
+set dir [lindex $argv 0]
+cd $dir
+spawn claude --setting-sources project,local --strict-mcp-config
+expect {
+  -re {Yes,(\x1b\[[0-9]+G| )+I(\x1b\[[0-9]+G| )+trust(\x1b\[[0-9]+G| )+this(\x1b\[[0-9]+G| )+folder} {}
+  timeout { puts "\ntrust.exp: no trust dialog in $dir"; exit 3 }
+  eof { puts "\ntrust.exp: claude exited before the trust dialog in $dir"; exit 3 }
+}
+# The list starts on "No, exit": move down to "Yes", then confirm.
+sleep 1.5
+send "\033\[B"
+sleep 1
+send "\r"
+sleep 4
+send "/exit\r"
+sleep 2
+expect eof

@@ -1,0 +1,31 @@
+name: Fixtures
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - tests/fixtures/**
+      - plugins/kit/agents/**
+      - plugins/kit/scripts/**
+      - .github/workflows/fixtures.yml
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    # Only the free checks: the paid runs start claude, which CI never has.
+    # macOS for its bash 3.2 and BSD tools; Linux for bash 5 and the GNU tools.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run the offline fixture checks
+        run: |
+          if command -v claude >/dev/null; then echo "claude is on PATH; the offline checks must not need it" >&2; fi
+          if [ "$RUNNER_OS" = macOS ]; then /bin/bash tests/fixtures/run.sh --offline; else bash tests/fixtures/run.sh --offline; fi
