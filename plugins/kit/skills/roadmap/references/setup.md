@@ -26,7 +26,8 @@ answers rather than ask open questions. Then confirm:
 3. **Area labels** (3–6), each a part of the product a person would say "that's a ___ issue"
    about. Propose them from the code's top-level structure. They're for filtering, so avoid
    overlap.
-4. **Existing open issues:** propose a milestone and labels for each. The owner sets Priority.
+4. **Existing open issues:** propose a milestone and labels for each, and a severity for each
+   bug (`kit:roadmap`'s "Severity on bugs"), with the evidence. The owner sets Priority.
 
 ## 3. Create labels and milestones
 
@@ -34,6 +35,9 @@ answers rather than ask open questions. Then confirm:
 gh label create bug --color d73a4a --description "Something isn't working" --force
 gh label create enhancement --color a2eeef --description "New feature or request" --force
 gh label create <area> --color <hex> --description "<what it covers>" --force   # per area
+gh label create "severity: breaks" --color b60205 --description "Bug: loses data, or a core flow can't complete with no workaround" --force
+gh label create "severity: wrong" --color d93f0b --description "Bug: wrong or misleading output, or a flow fails with a workaround" --force
+gh label create "severity: minor" --color fbca04 --description "Bug: cosmetic, an annoyance, or an unhelpful message" --force
 ```
 `--force` updates a label that already exists instead of failing. Leave GitHub's other default
 labels alone unless the owner wants them gone.
@@ -110,7 +114,8 @@ scheme and pointers, not the current plan: the plan lives in GitHub.
 
 The roadmap is GitHub issues, managed with the `kit:roadmap` skill. Each kind of decision lives in
 exactly one place:
-- **Labels** say what kind of work: `bug`/`enhancement` plus areas <`a`, `b`, `c`>. Never priority.
+- **Labels** say what kind of work: `bug`/`enhancement` plus areas <`a`, `b`, `c`>, and a bug's
+  severity (`severity: breaks`/`wrong`/`minor`): how bad, never when. Never priority.
 - **Milestones** are goals worked through in order: <Goal 1> → <Goal 2> → <Goal 3>. No milestone means backlog.
 - **Owner:** <Owner>, who sets Priority and milestones and approves new issues.
 - **Standing priorities:** <e.g. "data safety comes first; launch work moves up as it settles">, or omit.

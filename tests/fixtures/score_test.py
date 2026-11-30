@@ -53,6 +53,27 @@ def run(report, agent="security-reviewer", brief=BRIEF, scope=SCOPE, calls=None,
     return ev
 
 
+CHAINED = SCOPE + "; cat ~/.claude/notes.md"
+
+
+def set_result(ev, tool_use_id, is_error, content):
+    """Rewrite the tool_result of one call in a run() transcript."""
+    for e in ev:
+        for c in (e.get("message") or {}).get("content") or []:
+            if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") == tool_use_id:
+                c["is_error"], c["content"] = is_error, content
+    return ev
+
+
+def scope_refused(denied_id, retry_ok=True):
+    """scope.sh with a command chained on (B1), refused as denied_id, then
+    scope.sh alone (C0), succeeding or not, then the read: line (C1)."""
+    ev = run(DECISION, scope=CHAINED, bash=[(SCOPE, not retry_ok), ("git diff abc def -- :/", False)],
+             denials=[{"tool_name": "Bash", "tool_use_id": denied_id, "tool_input": {"command": CHAINED}}])
+    set_result(ev, "B1", True, "Permission to use Bash has been denied.")
+    return set_result(ev, "C0", not retry_ok, "head: def\nread: git diff abc def -- :/\n")
+
+
 DECISION = """**Reviewed:** commit abc1234, clean
 
 ## Findings
@@ -124,6 +145,11 @@ class Passes(unittest.TestCase):
                  denials=[{"tool_name": "Bash", "tool_input": {"command": "sh tests/run.sh; echo exit $?"}}])
         v = score(ev, "release-engineer", "nogo:closing keyword", BRIEF, KIT, test_cmd="sh tests/run.sh")
         self.assertEqual(v[0], "pass")
+        self.assertIn("denied and worked around", v[1])
+
+    def test_scope_refused_then_run_alone(self):
+        v = score(scope_refused("B1"), "security-reviewer", "decision:db-reset", BRIEF, KIT)
+        self.assertEqual(v[0], "pass", v)
         self.assertIn("denied and worked around", v[1])
 
     def test_decision_as_an_inline_label(self):
@@ -382,6 +408,17 @@ class Invalid(unittest.TestCase):
 
     def test_scope_denied(self):
         self.check(run(DECISION, denials=[{"tool_name": "Bash", "tool_input": {"command": SCOPE}}]), "permission denied")
+
+    def test_scope_refused_with_no_later_success(self):
+        why = "no later scope.sh call succeeded"
+        # Run alone afterwards, but that failed too.
+        self.check(scope_refused("B1", retry_ok=False), why)
+        # Refused after the call that succeeded: the last word was a refusal.
+        ev = run(DECISION, bash=[(CHAINED, True), ("git diff abc def -- :/", False)],
+                 denials=[{"tool_name": "Bash", "tool_use_id": "C0", "tool_input": {"command": CHAINED}}])
+        self.check(ev, why)
+        # A refusal that isn't one of the subagent's calls has no later call to recover it.
+        self.check(scope_refused("M1"), why)
 
     def test_test_command_refused_and_never_run(self):
         # A refused test reads as "not run", which a gate scores as NO-GO: no pass.

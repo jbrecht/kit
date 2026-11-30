@@ -15,6 +15,7 @@ roadmap.sh milestones     # goals in order
 roadmap.sh facts          # each open issue's grooming facts, in plan's order (see below)
 roadmap.sh issues         # every open issue's body
 gh issue list --state closed --limit 20 --json number,title,closedAt   # what just shipped
+gh label list --limit 200 --json name --jq '.[].name'   # the severity labels exist?
 git log --oneline -30
 gh pr list --state open
 ```
@@ -77,8 +78,16 @@ so propose **changes** to them, each with a reason, rather than a fresh ranking.
   propose closing them in the same list.
 
 Bucket open issues into **Now / Next / Later / Propose close**, one line of rationale each:
-user value, dependency order, risk or cost. Call out chains ("#8 needs the storage work in
-#5"). As a default, earlier milestones come first.
+user value, dependency order, risk or cost; for a bug, its severity and Reach line, which
+inform Priority but never set it unless a standing priority says so. Call out chains ("#8
+needs the storage work in #5"). As a default, earlier milestones come first.
+
+In a repo with the three severity labels, list each open bug with no severity, most severe
+first, with the level you propose and its evidence in a few words:
+`#N severity: none → wrong — <evidence>`. These aren't `apply` lines and don't count against
+the issue budget; the main thread sets the ones the person leaves, one label per bug, a second
+apart. Don't propose changing a severity a bug already has: note the disagreement and its
+evidence.
 
 When the owner's recorded Priority departs from that default (a later-milestone item at Now),
 assume they did it on purpose. Look for a Decision line that explains it. If there isn't one
@@ -94,8 +103,9 @@ shipped features with an obvious follow-up. Search for duplicates first
 ## Filing rules
 
 - **The owner approves before anything is filed.** Present proposed issues as drafts (title,
-  labels, milestone, proposed Priority, blocked-by, body in the format from SKILL.md). File
-  them only when told that the owner approved those specific drafts.
+  labels, milestone, proposed Priority, blocked-by, body in the format from SKILL.md). A bug's
+  draft carries its severity label, with the evidence and a Reach line in the body. File them
+  only when told that the owner approved those specific drafts.
 - **At most two proposed new issues per run**, ranked. Put further findings in a ranked list.
   Exception: a security, privacy, data-loss or billing problem is always raised, even past the budget.
 - **A gap that needs several issues** (say, a milestone promising four things that have no
@@ -146,7 +156,8 @@ Decisions only, no status updates.
 
 In order:
 1. **Backlog:** a Now / Next / Later / Propose-close table with rationale, then **Proposed
-   plan changes** (`#N → field → current value → new value — reason`) or "none".
+   plan changes** (`#N → field → current value → new value — reason`) or "none", then
+   **Proposed severities** for bugs with none, or "none".
 2. **Proposed issues:** up to two drafts, ready to file on approval (or "none needed").
 3. **Decisions:** as above.
 4. **Other observations:** ranked, one line each.
