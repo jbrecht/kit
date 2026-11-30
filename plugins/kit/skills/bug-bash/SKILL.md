@@ -1,6 +1,6 @@
 ---
 name: bug-bash
-description: Clears a repo's small bugs in one go. Briefs `kit:product-manager` to check every open bug against the code and sort it into quick fix (with the files it will touch and a one-line plan), not quick (with the reason) or already fixed / won't fix (as close proposals), each with its severity, stops for the person to pick the batch, sets the severities, then hands the approved fixes to `kit:do-issue` as one multi-issue run and one PR. Use when the person you're working for says "bug bash", "fix the quick bugs", "clear the small bugs" or "do all the easy bugs in one PR". Not for one bug the person names (`kit:do-issue`), and not for grooming the whole backlog (`kit:product-manager`).
+description: Clears a repo's small bugs in one go. Briefs `kit:product-manager` to check every open bug against the code and sort it into quick fix (with the files it will touch and a one-line plan), not quick (with the reason) or already fixed / won't fix (as close proposals), each with its severity, stops for the person to pick the batch, sets the severities, then hands the approved fixes to `kit:do-issue` as one multi-issue run and one PR. Use when the person you're working for says "bug bash", "fix the quick bugs", "clear the small bugs" or "do all the easy bugs in one PR". Not for one bug the person names (`kit:do-issue`), finding new bugs by running the product (`kit:bug-hunt`), or grooming the whole backlog (`kit:product-manager`).
 ---
 
 # Bug bash
@@ -38,7 +38,7 @@ The cap is the extension's `## Batch cap`, otherwise 8 fixes or about 300 change
 
 ## 2. Stop for the person's pick
 
-Give the person the triage as it came back: the three groups, the proposed severities, the proposed batch and the surplus. Say that their answer sets the proposed severities, whatever batch they pick, and how many labels that is. Then stop. Nothing is claimed, edited, labeled or closed before they answer.
+Give the person the triage as it came back: the three groups, the proposed severities, the proposed batch and the surplus. Say that their answer sets the proposed severities, whatever batch they pick, and how many labels that is. When it found no open bugs, say so and offer `/kit:bug-hunt` to look for new ones. Then stop. Nothing is claimed, edited, labeled or closed before they answer.
 
 They may take the batch as proposed, add or drop fixes, or take none, and may correct any proposed severity. A fix they add past this skill's own cap goes in; say once that the batch is over it. `kit:do-issue`'s cap they can't override here: past that, the surplus waits for a later bash. Closing an issue is the owner's call (`kit:roadmap`'s "Who decides what"; the repo's Roadmap section names the owner; without one, ask the person who owns the repo). When the person is the owner, they approve each close line on its own. When they aren't, step 3 applies none: list the close lines in the summary for the owner.
 
