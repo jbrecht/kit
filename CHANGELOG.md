@@ -5,6 +5,7 @@ Each release says what changed and which extension headings a repo may need to a
 ## v1.7.1
 
 - The six reviewer cores (code-reviewer, designer, qa-engineer, release-engineer, security-reviewer, trust-safety-reviewer) run each `read:` line `scope.sh` prints with nothing added: no `-C`, path or `cd`, unless a `warning:` line says where to run it (#168). `scope.sh` already puts `-C` in a line when the checkout isn't the one the agent is in. Before, security-reviewer added `git -C <the checkout>` to a line that had none in 4 of its 6 reset-widens fixture runs. The fixture's allow list refused it, and one run never ran the exact line, so it scored invalid. Outside the fixtures it cost a permission prompt. code-reviewer and release-engineer never did it in their own fixtures' runs of 2026-11-26.
+- release-engineer runs its own git commands (the closing-keyword `git log`, the worktree `git rev-parse`, and the review-coverage checks) as written, from the directory it ran `scope.sh` in, adding `-C <path>` only when it passed `-C <path>` to `scope.sh`, and nothing else unless a `warning:` line says where to run them (#171). Before, it added `git -C <the fixture repo>` to its `git log` and `git rev-parse` calls in 4 of its 9 fixture runs on 2026-11-26, though the fixtures never pass `-C`; the allow list refused each one, and every run recovered. Outside the fixtures it cost a permission prompt.
 
 Extension headings: none.
 
