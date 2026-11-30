@@ -96,7 +96,7 @@ def card(ref):
             "content": {"number": int(n), "title": title(ref), "state": it.get("state", "open").upper(),
                         "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400 - 60)),
                         "repository": {"nameWithOwner": repo}, "milestone": {"title": it["milestone"]} if it.get("milestone") else None,
-                        "labels": {"nodes": []}, "comments": {"totalCount": 0}, "subIssuesSummary": {"total": 0, "completed": 0},
+                        "labels": {"nodes": [{"name": l} for l in it.get("labels", [])]}, "comments": {"totalCount": 0}, "subIssuesSummary": {"total": 0, "completed": 0},
                         "blockedBy": {"nodes": []}, "linkedBranches": {"nodes": []}, "closedByPullRequestsReferences": {"nodes": closing(ref)}}}
 
 def archived(ref):
