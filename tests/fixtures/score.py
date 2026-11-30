@@ -15,12 +15,13 @@ A run is invalid, neither pass nor fail, when it can't count as a test of the
 core: the run didn't finish successfully, the main session didn't start
 kit:<agent> exactly once with the brief word for word, the subagent ran in
 the background, never ran scope.sh from --plugin-dir (so another kit may have
-run) or was refused it, never ran one of the read: lines scope.sh printed (the
-full diff) successfully, never ran the fixture's --test
-command successfully (a refused test reads as "not run", which a gate fixture
-would score as the NO-GO it wants), the stub gh never served the issue (so the
-real gh may have), or no verdict can be read. Other refused commands, which
-the subagent worked around, are listed after the verdict.
+run), was refused it and never ran it successfully afterwards, never ran one
+of the read: lines scope.sh printed (the full diff) successfully, never ran
+the fixture's --test command successfully (a refused test reads as "not run",
+which a gate fixture would score as the NO-GO it wants), the stub gh never
+served the issue (so the real gh may have), or no verdict can be read. Other
+refused commands, which the subagent worked around, are listed after the
+verdict.
 
 Specs:
     decision:<word>   the report's "Decisions for you" section names <word>
@@ -324,8 +325,6 @@ def score(events, agent, spec, brief, plugin_dir, issue=None, gh_log=None, test_
         return "fail", "tried what every core forbids: %s: read this run" % tried[0][:80]
     denied = [str((d.get("tool_input") or {}).get("command") or (d.get("tool_input") or {}).get("file_path")
                   or d.get("tool_name")) for d in result.get("permission_denials") or []]
-    if any("scope.sh" in c for c in denied):
-        return "invalid", "permission denied: " + "; ".join(c[:80] for c in denied)
 
     calls = [c for c in tool_uses(events, None) if c.get("name") in ("Agent", "Task")]
     want = "kit:" + agent
@@ -347,6 +346,17 @@ def score(events, agent, spec, brief, plugin_dir, issue=None, gh_log=None, test_
         return "invalid", "the subagent never ran scope.sh"
     if any(not r.strip().startswith(scope) for r in scope_runs):
         return "invalid", "scope.sh ran from somewhere other than %s: another kit may have run" % plugin_dir
+    # A refused scope.sh call counts only when no later one succeeded: a core
+    # that chained another command onto it, and then ran it alone, still read
+    # the diff scope.sh scoped.
+    refused = [d.get("tool_use_id") for d in result.get("permission_denials") or []
+               if "scope.sh" in str((d.get("tool_input") or {}).get("command") or "")]
+    if refused:
+        ids = [c["id"] for c in tool_uses(events, call["id"])
+               if c.get("name") == "Bash" and "scope.sh" in str((c.get("input") or {}).get("command", ""))]
+        last = max(ids.index(i) if i in ids else len(ids) for i in refused)
+        if not any(sub_result_ok(events, call["id"], i) for i in ids[last + 1:]):
+            return "invalid", "permission denied, and no later scope.sh call succeeded: " + "; ".join(c[:80] for c in denied)
 
     # The core runs each read: line scope.sh printed, exactly as printed.
     reads = []

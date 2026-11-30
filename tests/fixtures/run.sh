@@ -211,12 +211,16 @@ sys.exit(0 if (d.get("projects") or {}).get(sys.argv[1], {}).get("hasTrustDialog
 }
 
 # The child session's environment: none of the parent session's CLAUDE*
-# variables, no GitHub credentials, an empty gh config, the stub first on PATH.
+# variables, no CLAUDE.md or auto-memory, no GitHub credentials, an empty gh
+# config, the stub first on PATH. --setting-sources doesn't keep out the
+# runner's ~/.claude/CLAUDE.md, and a core that reads what it imports scores
+# differently on every machine.
 child_env() {
   local v
   CHILD_ENV=(env)
   for v in $(env | sed -n 's/^\(CLAUDE[A-Z0-9_]*\)=.*/\1/p'); do CHILD_ENV+=(-u "$v"); done
   CHILD_ENV+=(-u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN
+    CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
     "GH_CONFIG_DIR=$root/.gh-empty" "PATH=$here/stub:$PATH")
   mkdir -p "$root/.gh-empty"
 }
