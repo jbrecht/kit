@@ -1,6 +1,6 @@
 ---
 name: bug-bash
-description: Clears a repo's small bugs in one go. Briefs `kit:product-manager` to check every open bug against the code and sort it into quick fix (with the files it will touch and a one-line plan), not quick (with the reason) or already fixed / won't fix (as close proposals), stops for the person to pick the batch, then hands the approved fixes to `kit:do-issue` as one multi-issue run and one PR. Use when the person you're working for says "bug bash", "fix the quick bugs", "clear the small bugs" or "do all the easy bugs in one PR". Not for one bug the person names (`kit:do-issue`), and not for grooming the whole backlog (`kit:product-manager`).
+description: Clears a repo's small bugs in one go. Briefs `kit:product-manager` to check every open bug against the code and sort it into quick fix (with the files it will touch and a one-line plan), not quick (with the reason) or already fixed / won't fix (as close proposals), each with its severity, stops for the person to pick the batch, sets the severities, then hands the approved fixes to `kit:do-issue` as one multi-issue run and one PR. Use when the person you're working for says "bug bash", "fix the quick bugs", "clear the small bugs" or "do all the easy bugs in one PR". Not for one bug the person names (`kit:do-issue`), and not for grooming the whole backlog (`kit:product-manager`).
 ---
 
 # Bug bash
@@ -17,7 +17,7 @@ A repo's extension may have three headings: `## Label` (the label that marks a b
 
 ## 1. Triage
 
-First ask the person whether to leave anything out of this bash: an area, a set of issues, or bugs another plan already holds. Then start `kit:product-manager` with this brief, filling in the label, the extension's `## Quick fix` text, the cap (below) and what to leave out:
+First ask the person whether to leave anything out of this bash: an area, a set of issues, or bugs another plan already holds. Check the repo has `kit:roadmap`'s three severity labels (`gh label list --limit 200 --json name --jq '.[].name'`). Without them, leave the brief's severity paragraph out, so the triage ranks by reach alone, and tell the person once that `kit:roadmap`'s setup step 3 adds them. Then start `kit:product-manager` with this brief, filling in the label, the extension's `## Quick fix` text, the cap (below) and what to leave out:
 
 > Triage this repo's open bugs for a bug bash. This is a read: propose, don't edit, claim or close anything.
 >
@@ -28,21 +28,25 @@ First ask the person whether to leave anything out of this bash: an area, a set 
 > - **Not quick**: everything else, with the reason in a few words: too big, risky (name the area), needs a decision (name it), can't reproduce from the code, blocked by an open issue, or already taken (In Progress, an open PR that closes it, or a branch on it; a PR `facts` marks `unverified` is an outsider's and doesn't count).
 > - **Already fixed or won't fix**: cite the evidence, and propose each as `#N → close → open → completed — reason` (or `not planned`), `kit:roadmap`'s proposal form, which becomes `apply`'s change file line for line.
 >
+> Give every bug you triage its severity, by `kit:roadmap`'s "Severity on bugs": the `severity:` label `issues` shows, or, where it has none, the one you propose, with the evidence in a few words, as `#N severity: none → wrong — <evidence>`. These aren't `apply` lines. Don't propose changing a severity a bug already has: if the code says otherwise, note the disagreement and its evidence. List each group most severe first, `breaks`, then `wrong`, then `minor`, then bugs with none, and by reach within a level.
+>
 > `<the extension's ## Quick fix text, or "The repo sets nothing more.">`
 >
-> Then propose a batch from the quick fixes, at most `<cap>`, with its total line count. When there are more, rank them (bugs users hit most, or that tell users something false, first) and list the rest for a later bash. Give the order the batch's fixes go in. Flag fixes that touch the same file: each still gets its own commit, but reverting one may conflict with the other. Only work two fixes genuinely share goes in a joint commit; name it.
+> Then propose a batch from the quick fixes, at most `<cap>`, with its total line count. When there are more, fill the batch most severe first (when you gave severities), then by reach, and list the rest for a later bash. Give the order the batch's fixes go in. Flag fixes that touch the same file: each still gets its own commit, but reverting one may conflict with the other. Only work two fixes genuinely share goes in a joint commit; name it.
 
 The cap is the extension's `## Batch cap`, otherwise 8 fixes or about 300 changed lines, whichever comes first. One PR's review stays readable at that size. When `kit:do-issue`'s extension (`.claude/kit/skills/do-issue.md`) sets a smaller batch cap under `## Planning`, that one is the cap.
 
 ## 2. Stop for the person's pick
 
-Give the person the triage as it came back: the three groups, the proposed batch and the surplus. Then stop. Nothing is claimed, edited or closed before they answer.
+Give the person the triage as it came back: the three groups, the proposed severities, the proposed batch and the surplus. Say that their answer sets the proposed severities, whatever batch they pick, and how many labels that is. Then stop. Nothing is claimed, edited, labeled or closed before they answer.
 
-They may take the batch as proposed, add or drop fixes, or take none. A fix they add past this skill's own cap goes in; say once that the batch is over it. `kit:do-issue`'s cap they can't override here: past that, the surplus waits for a later bash. Closing an issue is the owner's call (`kit:roadmap`'s "Who decides what"; the repo's Roadmap section names the owner; without one, ask the person who owns the repo). When the person is the owner, they approve each close line on its own. When they aren't, step 3 applies none: list the close lines in the summary for the owner.
+They may take the batch as proposed, add or drop fixes, or take none, and may correct any proposed severity. A fix they add past this skill's own cap goes in; say once that the batch is over it. `kit:do-issue`'s cap they can't override here: past that, the surplus waits for a later bash. Closing an issue is the owner's call (`kit:roadmap`'s "Who decides what"; the repo's Roadmap section names the owner; without one, ask the person who owns the repo). When the person is the owner, they approve each close line on its own. When they aren't, step 3 applies none: list the close lines in the summary for the owner.
 
-## 3. Close what they approved
+## 3. Set severities, and close what they approved
 
-Load `kit:roadmap` for its script. Write the approved close lines to a change file in its `apply` format (`20	close	open	completed	<reason>`, with the reason as the comment) and run `roadmap.sh apply <file> --check`, then `roadmap.sh apply <file>`. Without a roadmap, close each with `gh issue close N --reason <completed or "not planned", as the line says> --comment "<reason>"`, a second apart. Skip this step when they approved none.
+Load `kit:roadmap` for its script and its "Severity on bugs" commands. First set each proposed severity as the person left it, one label per bug, a second apart, skipping bugs whose close line this step applies. That needs no owner's approval, so do it whoever the person is. There are none to set when step 1 left severity out.
+
+Then the closes. Write the approved close lines to a change file in its `apply` format (`20	close	open	completed	<reason>`, with the reason as the comment) and run `roadmap.sh apply <file> --check`, then `roadmap.sh apply <file>`. Without a roadmap, close each with `gh issue close N --reason <completed or "not planned", as the line says> --comment "<reason>"`, a second apart. Skip the closes when they approved none.
 
 ## 4. Hand the batch to `kit:do-issue`
 

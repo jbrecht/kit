@@ -11,7 +11,7 @@ exactly one home, so nothing drifts and anyone (human or agent) can read the cur
 
 | Decision | Lives in | Notes |
 |---|---|---|
-| What kind of work | **Labels** | `bug` or `enhancement`, plus 3–6 area labels. Never priority. |
+| What kind of work | **Labels** | `bug` or `enhancement`, plus 3–6 area labels, and on a bug one `severity:` label. Never priority: severity says how bad, not when. |
 | Which goal it serves | **Milestones** | Goals worked through in order (milestone number = order). No milestone = backlog. |
 | How urgent | **Project field Priority** | Now / Next / Later. Card order within a column is the sequence. |
 | Where it stands | **Project field Status** | Todo / In Progress / Done. Closing the issue moves it to Done. |
@@ -42,7 +42,9 @@ new issues proposed by agents. Agents may:
 - file an issue the owner asked for, or a draft the owner approved,
 - add the issue to the Project at Status Todo, with labels and a milestone if one obviously
   fits (say which one you chose),
-- record blocked-by links and sub-issues that the owner has agreed to.
+- record blocked-by links and sub-issues that the owner has agreed to,
+- set a bug's severity, with evidence, when filing or triaging it ("Severity on bugs"). An
+  agent that only proposes, such as a grooming run, lists it for the main thread to set.
 
 Agents propose, but don't make, changes to Priority, milestones, card order, or closing
 issues and goals. Write proposals as `#N → field → current value → new value — reason`, a new
@@ -97,10 +99,39 @@ from the plan. Search for duplicates first (`gh issue list --state all --search 
 Then:
 ```bash
 gh issue create --title "…" --label enhancement,<area> --milestone "<Goal>" --body-file body.md
+gh issue create --title "…" --label bug --label <area> --label "severity: wrong" --body-file body.md
 roadmap.sh set N Status Todo        # adds it to the Project, or unarchives its card, if needed
 roadmap.sh set 3 4 5 Status Todo    # several issues in one call: ids looked up once, writes paced
 ```
 Leave Priority empty for the owner, and tell them it's waiting for one.
+
+**Severity on bugs:** a bug carries at most one of three labels, which say what happens to the
+user when it hits:
+- `severity: breaks`: loses data, or a core flow can't complete and there's no workaround.
+- `severity: wrong`: output is wrong or misleading, or a flow fails but a workaround exists.
+- `severity: minor`: cosmetic, an annoyance, or an unhelpful message.
+
+How often a bug is hit is a second axis, not a level: it goes in the body's **Reach** line.
+Only bugs carry a severity.
+
+Severity is a fact about the bug, with evidence; Priority is the owner's decision about when.
+Severity never sequences work, and nothing maps it to Priority: a rare data-loss bug may sit at
+Later, a cosmetic one on the landing page at Now. The owner weighs severity and reach when
+setting Priority. A Roadmap section may state a standing priority that uses it ("`breaks` bugs
+go to Now"); that's the owner's decision, and only then does severity move a bug.
+
+An agent sets a bug's severity, with the evidence, when it files or triages it. Unlike
+Priority, that needs no approval. The owner can correct it, and an agent never overrides a
+severity a bug already has: it raises the disagreement with the evidence instead. Whoever sets
+one removes the other two. Use REST, as the rate-limit rule says:
+```bash
+gh label list --limit 200 --json name --jq '.[].name'   # has all three labels (setup step 3)?
+gh api repos/{owner}/{repo}/issues/N/labels -f "labels[]=severity: wrong"
+gh api -X DELETE "repos/{owner}/{repo}/issues/N/labels/severity:%20breaks"   # the one it replaces
+```
+In a repo without the labels, file and triage without a severity, and tell the owner that
+setup step 3 adds them. Don't add one anyway: depending on the command, GitHub refuses it or
+creates a bare label of that name.
 
 **An archived card:** a reopened issue whose card was archived shows in `plan` and `facts` as
 not on the board, but its card still exists and keeps the values it had. `set`, `claim` and
@@ -115,6 +146,8 @@ put that old value back on the board.
 As a <user who…>, I want <…>, so that <…>.
 
 **Decision (<Owner>, YYYY-MM-DD):** <only if one was made>
+
+**Reach:** <a bug only: who hits it and how often, e.g. "only files over 2 GB">
 
 ## Context
 - What exists today, with file references.
@@ -165,7 +198,8 @@ The new card has no Priority. Propose the old one to the owner:
 **Apply an approved list of changes** (a grooming run's proposals, once the owner approves
 them): write the approved lines to a change file, one tab-separated change per line, and run
 `apply` on it. Don't apply them one `set` at a time, and never start two `roadmap.sh` writers
-in parallel: one `apply` keeps every write serial and paced.
+in parallel: one `apply` keeps every write serial and paced. Proposed severities aren't
+`apply` lines: set those as "Severity on bugs" says.
 ```
 new-goal	Sessions coordinate	One-line description of the goal
 12	Priority	Later	Next

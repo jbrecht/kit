@@ -1910,6 +1910,21 @@ New goal "First new" will be listed after the open goal "kit proven", and can't 
 Writes: 3
 EOF
 
+scenario "73 a severity label reads whole in plan's LABELS column and in issues (#159)"
+board_state '{"12":{"item":"I_12","fields":{"Priority":"Now"},"labels":["bug","severity: breaks","skills"]},
+ "3":{"item":"I_3","fields":{"Priority":"Now"}}}' '{}' '["12","3"]'
+rsx plan
+expect_rc 0
+expect_lines "$(grep -E '^#(12|3) ' <<<"$OUT" | tr -s ' ')" <<'EOF'
+#12 Now NO STATUS backlog bug,severity: breaks,skills 0d 0 - - Issue 12
+#3 Now NO STATUS backlog - 0d 0 - - Issue 3
+EOF
+# Unsqueezed too: a label split into two columns would show two spaces after "severity:".
+grep -qF 'bug,severity: breaks,skills' <<<"$OUT" || problem "the label isn't one cell: $(grep '^#12 ' <<<"$OUT")"
+rsx issues 12
+expect_rc 0
+expect_lines "$(grep '^\[' <<<"$OUT" | sed 's/ ·.*//')" <<<'[bug, severity: breaks, skills] milestone: backlog'
+
 finish
 echo
 echo "$passed passed, $failed failed"

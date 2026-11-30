@@ -2,6 +2,18 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## v1.6.2
+
+- Bugs carry a severity, separate from Priority (#159). `kit:roadmap` defines three labels by what happens to the user: `severity: breaks` (loses data, or a core flow can't complete and there's no workaround), `severity: wrong` (output is wrong or misleading, or a flow fails but a workaround exists) and `severity: minor` (cosmetic, an annoyance, or an unhelpful message). A bug carries at most one, and whoever sets one removes the other two. How often a bug is hit is a **Reach** line in the issue body, not a level. An agent sets a bug's severity, with evidence, when it files or triages it, without approval; the owner can correct it, and an agent never overrides one a bug already has. Severity never sequences work and nothing maps it to Priority; a Roadmap section may state a standing priority that uses it, which is the owner's call. In a repo without the labels, agents file without a severity and say how to add them. Setup step 3 creates the labels, the Roadmap template's labels line names them, and "Who decides what" lists setting one. Grooming's bucket rationale and bug drafts carry severity and reach, and its report lists open bugs with no severity, each with a proposed level, outside the issue budget, for the main thread to set. `kit:bug-bash` checks the repo has the labels; its triage reads each bug's severity, proposes one where it has none, lists each group and fills the batch most severe first, then by reach. The stop says how many labels the answer sets; the person may correct the proposals, and step 3 sets them, one label per bug, before the closes. Without the labels, the triage ranks by reach alone. Before, nothing recorded how bad a bug was, and each bug bash re-ranked bugs in words ("bugs users hit most, or that tell users something false, first").
+
+Extension headings: none. To use severity in an existing repo, create the labels (three writes) and, optionally, add them to your `CLAUDE.md` Roadmap section's labels line:
+```
+gh label create "severity: breaks" --color b60205 --description "Bug: loses data, or a core flow can't complete with no workaround" --force
+gh label create "severity: wrong" --color d93f0b --description "Bug: wrong or misleading output, or a flow fails with a workaround" --force
+gh label create "severity: minor" --color fbca04 --description "Bug: cosmetic, an annoyance, or an unhelpful message" --force
+```
+A repo whose bug-bash `## Label` names another label gets severities on the issues carrying it.
+
 ## v1.6.1
 
 - The ship gate checks that the mutations qa-engineer handed back ran (#144). `kit:do-issue` step 5's review account now lists each one: the test, the mutation, whether the main thread ran it, and the result. `kit:release-engineer` step 7 reports a gap, so a NO-GO, for a mutation that wasn't run without the person's decision to skip it, for a test that stayed green under its mutation and isn't reported as a finding, and for an account where qa-engineer ran that doesn't say whether it handed any back. On a change the person kept uncommitted, where `kit:review` runs none, the account needs the person's answer: their own results, or their decision to skip. The gate's Review coverage section lists the mutations and their results; its sections and the GO / NO-GO line are unchanged. `kit:land` step 6 briefs the gate as step 5 says, so a qa-engineer run during landing is covered. Before, a GO could follow a round where the mutations were skipped, and a test that survived one never reached the person.

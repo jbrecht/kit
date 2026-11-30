@@ -50,7 +50,7 @@ A role that passes is still written as a general brief, with each repo's specifi
 ## Roadmap
 
 The roadmap is GitHub issues, managed with the `kit:roadmap` skill. Each kind of decision lives in exactly one place:
-- **Labels** say what kind of work: `bug`/`enhancement` plus areas `agents`, `skills`, `hooks`, `docs`. Never priority.
+- **Labels** say what kind of work: `bug`/`enhancement` plus areas `agents`, `skills`, `hooks`, `docs`, `accessibility` for a barrier to people with disabilities, and a bug's severity (`severity: breaks`/`wrong`/`minor`): how bad, never when. Never priority.
 - **Milestones** are goals worked through in order: kit proven → First-wave agents → Second wave. No milestone means backlog.
 - **Owner:** John, who sets Priority and milestones and approves new issues.
 - **Standing priorities:** never break a repo that already uses kit; umami and tapestry come first.
