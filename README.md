@@ -22,11 +22,13 @@ Committing it is what turns kit on for everyone, so the file must be tracked in 
 Each person working in the repo then sets up once:
 1. **Git credentials Claude Code can use.** You need read access to `jbrecht/kit`. Run `gh auth login`, then `gh auth setup-git`. The second is required: without it, installing kit fails with `could not read Username`.
 2. **Trust the repo.** Until you do, Claude Code ignores the repo's `.claude/settings.json`, so it doesn't know about kit. Run `claude` in the repo from a terminal once and accept the dialog. Working in the repo from VS Code hasn't brought the dialog up, and `claude -p` in an untrusted repo warns "this workspace has not been trusted".
-3. **Install kit:** `claude plugin install kit@jbrecht --scope project` from the repo, or `/plugin` → kit → project scope. Trusting the repo doesn't install it, even on a machine that has never had kit. Until you do, `/plugin` shows kit with the error `Plugin "kit" not cached`.
+3. **Install kit:** `claude plugin install kit@jbrecht --scope project` from the repo, or `/plugin` → kit → project scope. Trusting the repo doesn't install it, even on a machine that has never had kit. Until you do, `/plugin` shows kit with the error `Plugin "kit" not cached`. After the install:
+   - **Reload any VS Code window that was already open.** A new `claude` session in a terminal loads kit straight away, but chats in a VS Code window opened before the install don't show kit's `/kit:` commands until you run **Developer: Reload Window** from the command palette.
+   - **Restore `.claude/settings.json` if the install rewrote it.** The install can reorder and reformat the file while keeping the same keys (seen on Claude Code 2.1.333). Run `git restore .claude/settings.json`, so `git diff .claude/settings.json` shows nothing.
 
 ### Just for you
 
-If the repo doesn't use kit, put the same JSON in `.claude/settings.local.json` instead, and check that git ignores that file. Then do steps 1 and 2 above, and install with `claude plugin install kit@jbrecht --scope local`. Nobody else working in the repo is affected.
+If the repo doesn't use kit, put the same JSON in `.claude/settings.local.json` instead, and check that git ignores that file. Then do steps 1 and 2 above, and install with `claude plugin install kit@jbrecht --scope local`. Nobody else working in the repo is affected. Reload any VS Code window that was already open, as in step 3. The install can rewrite `.claude/settings.local.json` the same way, but git ignores that file, so there's nothing to restore.
 
 ## Which kit you run
 
