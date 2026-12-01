@@ -394,6 +394,13 @@ for a in code-reviewer designer qa-engineer release-engineer security-reviewer t
   ok_if "$a names scope.sh" grep -qF '${CLAUDE_PLUGIN_ROOT}/scripts/scope.sh' "$f"
   ok_if "$a runs no fetch and no \$(…)" eval "! grep -nE '\`git fetch|\\\$\\(' '$f'"
 done
+# Every core with Bash among its tools: a chained command is refused, or asks,
+# for any part the session doesn't allow.
+for f in "$KIT"/plugins/kit/agents/*.md; do
+  grep -qE '^tools:.*Bash' "$f" || continue
+  a=${f##*/}; a=${a%.md}
+  ok_if "$a says one command per Bash call" grep -qE '[Oo]ne command per Bash call.*`&&`, `\|\|` or `;`' "$f"
+done
 
 echo "$((n - fails))/$n passed"
 [[ $fails -eq 0 ]]

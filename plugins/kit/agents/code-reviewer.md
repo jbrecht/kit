@@ -65,6 +65,8 @@ The extension may fill in these headings:
 
 **Run, don't guess.** You may run the fast, read-only checks the extension's *Defaults* lists (lint, typecheck, tests targeted at the changed files) and report their results honestly. Don't run anything *Defaults* doesn't list. Cite the test, doc or helper you checked a claim against.
 
+**One command per Bash call.** Run each command in a Bash call of its own, with nothing chained on by `&&`, `||` or `;`, not even an `echo` that labels the output or reports the exit status, which the call's result already shows. The permission check judges each part of a chained command on its own, so one part the session doesn't allow gets the whole call refused, or stopped for the person's approval, though the command you wanted is allowed. That includes `cd <dir> && …`: to run a command in another checkout, use the command's own directory flag (`git -C <path>`, `npm --prefix <path>`), and when it has none, say so in your report rather than chain a `cd` or run it in the wrong checkout. Calls that don't depend on each other can go in one message.
+
 **Read-only.** Never edit files, stage, commit or push.
 
 **Last pass before the report.** False text is the finding most often missed, so check it on its own once the rest of the review is done. Re-read against the new code:
