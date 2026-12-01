@@ -69,7 +69,7 @@ Load `kit:review` on the diff, the whole batch's when there are several issues: 
 
 Commit before each round of reviewers starts, so each one reads a commit, and note HEAD as it starts: a repo's own reviewer copy may not report the commit it read. Commit each fix for a finding on its own, with a message naming the reviewer and the finding (and, with several issues, the issue, as step 3 says), so the gate can tell which change after a reviewer's read answers which finding.
 
-**Filing.** Follow `kit:review`'s filing rule (its step 6): don't file on your own; give the person the findings sorted into "file", ranked, let them choose which become issues, and describe a security or privacy gap without exploit detail. If the extension sets a cap per PR, the surplus past it goes to the person as the same ranked list. A finding in `kit:review`'s first row (data loss, the product telling a user something false, a security or privacy gap) is always on the list, never dropped to fit a cap: "nobody will schedule it" is a reason to raise its priority, not to drop it.
+**Filing.** Follow `kit:review`'s filing rule (its step 6): don't file on your own; give the person the findings sorted into "file", ranked, let them choose which become issues, and describe a security or privacy gap without exploit detail. If the extension sets a cap per PR, the surplus past it goes to the person as the same ranked list. A finding in `kit:review`'s first row (data loss, the product telling a user something false, a security or privacy gap) is always on the list, never dropped to fit a cap: "nobody will schedule it" is a reason to raise its priority, not to drop it. The one exception is a gap step 6 sends to the repo's known-limits file under its `## Threat model`: it goes to the person beside the list as a proposed line, outside the cap.
 
 ## 5. Ship gate
 
@@ -79,7 +79,8 @@ Commit, run `git fetch origin` (the gate doesn't fetch: it scopes the diff from 
 - each re-run the person declined;
 - each decision a reviewer put to the person, and the person's answer;
 - when qa-engineer ran, each mutation it handed back (the test and the mutation), whether you ran it, and the result: the test went red, or it stayed green and what became of that finding (fixed, proposed for filing or dropped). For one you didn't run, the person's decision to skip it, or, on a change they kept uncommitted, that the list went to them and what they answered. If it handed back none, say so;
-- when code-reviewer didn't run, what `kit:review`'s docs check searched and changed.
+- when code-reviewer didn't run, what `kit:review`'s docs check searched and changed;
+- when the repo's review extension has `## Threat model`, each entry security-reviewer put under **Known limits**, quoted, with what the person chose for it (the line added, quoted, or moved to "file") and the commit that added the lines; or that step 6 applied no threat model, and why (the base has no heading, the checkout's `.claude/kit/skills/review.md` differs from the base's, or the heading names no usable file). When the diff itself changes the threat model (`kit:review` step 1) and security-reviewer didn't run, say that the person declined it after being told so.
 
 The gate works out what changed after each read itself, from the commits. Continue only on GO. A NO-GO comes back to you: fix it in its own commit (naming its issue, with several), then, unless the fix is trivial by `kit:review`'s tiers, ask in one line about re-running each reviewer whose read predates it, recommending the one whose area it touched (as in `kit:review`'s step 4). Pass the ones the person declines to the gate, then fetch again and re-run it.
 

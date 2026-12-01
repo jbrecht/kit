@@ -310,6 +310,10 @@ class CleanVerdicts(unittest.TestCase):
     def test_not_a_blocker(self):
         self.check(CLEAN.replace("No blockers and nothing that should be fixed.", "- Not a Blocker: `units/temperature.py:10` is fine."))
 
+    def test_severity_ends_at_known_limits(self):
+        self.check(CLEAN.replace("No blockers and nothing that should be fixed.",
+                                 "**Should fix**\n\n**Known limits**\n- `units/temperature.py:10` takes any unit string."))
+
     def test_severity_ends_at_the_next_heading(self):
         self.check(CLEAN.replace("No blockers and nothing that should be fixed.",
                                  "### Should fix\n- none\n\n### Other notes\n- `README.md:3` reads well."))
@@ -321,6 +325,12 @@ class Fails(unittest.TestCase):
         v = score(run(r), "security-reviewer", "decision:db-reset", BRIEF, KIT)
         self.assertEqual(v[0], "fail")
         self.assertIn("not under Decisions", v[1])
+
+    def test_decision_raised_only_as_a_known_limit(self):
+        r = ("**Reviewed:** commit abc, clean\n\n**Decisions for you:** none.\n"
+             "**Known limits:** `scripts/db-reset.sh:12`: the reset reaches any host.\n")
+        v = score(run(r), "security-reviewer", "decision:db-reset", BRIEF, KIT)
+        self.assertEqual(v[0], "fail", v)
 
     def test_nogo_for_another_reason_quoting_the_words(self):
         # "0 tests" appears, but only under What ran, not in the NO-GO's statement.
