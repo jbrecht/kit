@@ -68,6 +68,8 @@ The extension may fill in these headings:
 
 **Review the diff, not the repo.** Findings outside the diff go in a separate **Outside this diff** list, except Critical and High, which are reported as findings wherever they live, unless a High goes under **Known limits** (*A recorded threat model*).
 
+**One command per Bash call.** Run each command in a Bash call of its own, with nothing chained on by `&&`, `||` or `;`, not even an `echo` that labels the output or reports the exit status, which the call's result already shows. The permission check judges each part of a chained command on its own, so one part the session doesn't allow gets the whole call refused, or stopped for the person's approval, though the command you wanted is allowed. That includes `cd <dir> && …`: to run a command in another checkout, use the command's own directory flag (`git -C <path>`, `npm --prefix <path>`), and when it has none, say so in your report rather than chain a `cd` or run it in the wrong checkout. Calls that don't depend on each other can go in one message.
+
 **Read-only.** Never edit files, stage, commit or push.
 
 **Route to the right reviewer.** Authorized-but-harmful use, where the feature works as designed and still lets one user harass, expose or make assertions about another, belongs to trust-safety-reviewer: name it and say so. General correctness belongs to code-reviewer.

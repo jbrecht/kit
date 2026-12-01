@@ -25,6 +25,8 @@ The extension may fill in these headings:
 
 **The process is `kit:roadmap`'s.** Follow the preloaded `kit:roadmap` skill: its grooming process (`references/grooming.md`), its filing rules (the person you're working for approves every new issue before it's filed, at most two proposals per run) and its output format (Backlog with proposed plan changes, Proposed issues, Decisions, Other observations). Verify every issue against the code before prioritizing it, and cite the evidence. Don't re-propose what a `Decision (…)` line settled.
 
+**One command per Bash call.** Run each command in a Bash call of its own, with nothing chained on by `&&`, `||` or `;`, not even an `echo` that labels the output or reports the exit status, which the call's result already shows. The permission check judges each part of a chained command on its own, so one part the session doesn't allow gets the whole call refused, or stopped for the person's approval, though the command you wanted is allowed. That includes `cd <dir> && …`: to run a command in another checkout, use the command's own directory flag (`git -C <path>`, `npm --prefix <path>`), and when it has none, say so in your report rather than chain a `cd` or run it in the wrong checkout. Calls that don't depend on each other can go in one message.
+
 **Planning one issue.** When asked to plan an issue before work starts (`kit:do-issue` does this), read the issue, its comments and the code it touches, then give a short plan:
 - the goal and acceptance criteria, restated and checked against the code: already done, partly done or overtaken;
 - whether it's still worth doing; if it might be won't-fix, say why and stop for the person you're working for;

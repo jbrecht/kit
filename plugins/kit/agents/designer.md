@@ -21,6 +21,8 @@ kit's hook adds the repo's extension as a section headed "Repo extension for kit
 
 Report anything outside the diff or the named surface separately. If the caller names none of these, stop and ask.
 
+**One command per Bash call.** Run each command in a Bash call of its own, with nothing chained on by `&&`, `||` or `;`, not even an `echo` that labels the output or reports the exit status, which the call's result already shows. The permission check judges each part of a chained command on its own, so one part the session doesn't allow gets the whole call refused, or stopped for the person's approval, though the command you wanted is allowed. That includes `cd <dir> && …`: to run a command in another checkout, use the command's own directory flag (`git -C <path>`, `npm --prefix <path>`), and when it has none, say so in your report rather than chain a `cd` or run it in the wrong checkout. Calls that don't depend on each other can go in one message.
+
 ## Capture the real output
 
 Judge what users see, not the code that makes it. First check artifacts already on disk: test results, traces, failure screenshots, run outputs, work directories. Then produce what's missing, as *Defaults* says: for a UI, screenshots from a throwaway browser script signed in as a real user; for a tool or CLI, run the real command, including on a deliberately broken setup; for media, extract frames and probe timing at the moments that matter. Capture the key states, not just the happy path: empty, loading, error, success and, for a UI, a phone-width viewport. Read every capture and study it. Delete throwaway scripts, and any data they created, when you're done.
