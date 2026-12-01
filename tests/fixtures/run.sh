@@ -71,9 +71,11 @@ src() { local f; f=$(conf "$1" from); echo "$CASES/${f:-$1}"; }
 # submodules) would run as the person once the directory is trusted, so only
 # agent extensions are allowed under .claude/, and links are refused.
 check_tree() {
-  local t=$1 p bad=0
+  local t=$1 p bad=0 nocase
   [[ -d $t ]] || return 0
-  if [[ -n $(find "$t" -type l -print -quit) ]]; then echo "  $t: holds a symbolic link"; return 1; fi
+  # Match in any case: a case-insensitive disk loads .Claude/ as .claude/.
+  nocase=$(shopt -p nocasematch); shopt -s nocasematch
+  if [[ -n $(find "$t" -type l -print -quit) ]]; then echo "  $t: holds a symbolic link"; $nocase; return 1; fi
   while IFS= read -r p; do
     p=${p#"$t"/}
     # One extension file, not a path under agents/: in a case pattern * matches /.
@@ -84,6 +86,7 @@ check_tree() {
         echo "  $t: $p isn't allowed in a fixture"; bad=1 ;;
     esac
   done < <(find "$t" -type f)
+  $nocase
   return $bad
 }
 
@@ -109,7 +112,7 @@ check_conf() {
   fi
   s=$(src "$f")
   [[ -d $s/base ]] || { echo "  $f: no base/ in $s"; return 1; }
-  check_tree "$s/base" && check_tree "$s/change" && check_tree "$s/issues"
+  check_tree "$s/base" && check_tree "$s/change" && check_tree "$s/issues" && check_tree "$CASES/$f/change"
 }
 
 # The directory fixtures are built in, which run.sh empties and rebuilds.
@@ -144,6 +147,8 @@ build() {
   hgit -C "$r" switch -q -c change
   for p in $(conf "$f" delete); do hgit -C "$r" rm -q -- "$p" || return 1; done
   [[ -d $s/change ]] && cp -R "$s/change/." "$r/"
+  # A fixture with from= may add its own change/ on top of the one it borrows.
+  [[ $s != "$CASES/$f" && -d $CASES/$f/change ]] && cp -R "$CASES/$f/change/." "$r/"
   hgit -C "$r" add -A && hgit -C "$r" commit -qm "$(conf "$f" message)" || return 1
   printf '.kit-run/\n' >> "$r/.git/info/exclude"
 }
@@ -266,7 +271,7 @@ paid() {
     agent=$(conf "$f" agent) brief=$(conf "$f" brief) t=$(conf "$f" test) issue=$(conf "$f" issue) need=""
     # The gate must run the tests; a reviewer may skip them, so it isn't held to it.
     [[ $agent == release-engineer ]] && need=$t
-    allow="Agent,Skill,Bash($kit/scripts/scope.sh),Bash($kit/scripts/scope.sh *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git ls-tree *),Bash(git status *),Bash(git rev-parse *),Bash(git merge-base *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr list *)"
+    allow="Agent,Skill,Bash($kit/scripts/scope.sh),Bash($kit/scripts/scope.sh *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git ls-files *),Bash(git ls-tree *),Bash(git status *),Bash(git rev-parse *),Bash(git merge-base *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr list *)"
     [[ -n $t ]] && allow="$allow,Bash($t)"
     # A shell runner may be called by its absolute path too.
     [[ $t == "sh tests/"* ]] && allow="$allow,Bash(sh $r/${t#sh })"
