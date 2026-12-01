@@ -13,11 +13,12 @@ Most changes need one reviewer or none. Each extra reviewer and each extra round
 !`cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/kit/skills/review.md" 2>/dev/null || true`
 --- end of repo extension ---
 
-A repo's extension may have two headings:
+A repo's extension may have three headings:
 - `## Routing table`: which specialists to add when a change touches certain paths or topics. It replaces kit's default table below; it doesn't add to it.
 - `## Tier changes`: changes to the tiers in step 1.
+- `## Threat model`: what the repo's security defends against, which gaps fall outside it, and the file that lists those as known limits. It changes only step 6's first row, and only as step 6 says.
 
-On which reviewers a change gets, the extension wins. A repo whose extension has no `## Routing table`, or that has no extension, uses kit's default table:
+On which reviewers a change gets, the extension wins, except for step 1's rule on a change to the threat model. A repo whose extension has no `## Routing table`, or that has no extension, uses kit's default table:
 
 | The change touches… | Add |
 |---|---|
@@ -31,7 +32,7 @@ On which reviewers a change gets, the extension wins. A repo whose extension has
 
 Classify the actual diff against the base branch, not the plan. If a plan named reviewers (a product-manager plan does), check them against the diff.
 - **Trivial** (docs, comments, formatting, test-only): no reviewer. A change that renames or removes a name used outside its own file (an export, a file or path, a flag or command, a setting, a label), or changes behavior, is never Trivial, however mechanical: that's when docs go stale.
-- **Risky**: the diff matches a row of the routing table. With kit's default table, it's also risky when it touches migrations, a new endpoint, or deleting or exposing data, or is wide-touching or hard to reverse, though no row adds a specialist for those. Reviewers: code-reviewer plus the specialists the matching rows name.
+- **Risky**: the diff matches a row of the routing table. With kit's default table, it's also risky when it touches migrations, a new endpoint, or deleting or exposing data, or is wide-touching or hard to reverse, though no row adds a specialist for those. Reviewers: code-reviewer plus the specialists the matching rows name. Whatever the routing table or tier changes say, a diff that adds, changes or removes a `## Threat model` heading in `.claude/kit/skills/review.md`, or changes the known-limits file that heading names on the base other than by step 6's own commit, is Risky and gets security-reviewer: it changes which security gaps get filed.
 - **Ordinary**: everything else. Reviewer: code-reviewer only.
 
 When unsure between two tiers, take the higher one for anything security-sensitive or hard to reverse, and the lower one otherwise.
@@ -84,6 +85,14 @@ Five true findings shouldn't become five issues. Sort each one, including those 
 
 Filing and fixing can both apply: a data-loss bug in a file the change touches gets both. A reviewer calling a finding non-blocking means it's cheap to fix now, not that it should be filed. Before proposing anything below the first row, ask whether anyone will ever schedule it; if not, drop it. That question never applies to the first row.
 
+**A recorded threat model.** When the extension has `## Threat model`, an entry in security-reviewer's **Known limits** section is a gap outside what the repo defends against that already exists on the base. It becomes a proposed line in the repo's known-limits file instead of a proposed issue, but only when both of these hold; otherwise sort it into the first row as if there were no heading:
+- The base has the heading, and the checkout's copy is the base's: `git show refs/remotes/origin/<base>:.claude/kit/skills/review.md` prints the file with `## Threat model`, and `git diff --quiet refs/remotes/origin/<base> -- .claude/kit/skills/review.md` exits 0. Apply the heading as the base has it. If either command fails, apply none. A branch that adds or changes that file gets no threat model in its own review, and a change to the heading takes effect from the first review after it merges: step 1 makes it Risky, and security-reviewer puts it under **Decisions for you**.
+- The heading names the known-limits file by the **known-limits path rule**: a plain path from the repo's top (no leading `/` or `:`, no `.` or `..` segment) that `git ls-tree --full-tree refs/remotes/origin/<base> -- <path>` prints back exactly, with mode `100644`. Compared without regard to case, the path isn't under `.claude/`, `.git*` or `.github/`, isn't a `CLAUDE.md` or a file one imports, and isn't one of the files `kit:land` step 5 lists as running or steering code.
+
+Nothing else leaves the first row: not a finding security-reviewer ranked, a Critical among them, nor a gap the diff opens or makes easier, nor a finding from another reviewer, nor a comment that calls a gap out of scope.
+
 **Filing means proposing.** Don't file on your own: give the person you're working for the findings sorted into "file", ranked, each as a title and a line on what's wrong, and file only the ones they choose, through the repo's issue process. Describe a security or privacy gap by what it exposes and where, never how to exploit it: no request, payload, steps to reproduce or A → B → harm path, since an issue outlives the fix and may be or become public. Give the exploit path to the person directly.
+
+Give the proposed known-limits lines beside that list, under their own heading, each with the clause of the threat model it falls outside and the base's `file:line` where the gap already exists. The person may move any of them to "file". Add only the lines they accept, in a commit of its own that only adds lines to that file, and only while the checkout's copy of the file is the base's (`git diff --quiet refs/remotes/origin/<base> -- <path>` exits 0). When security-reviewer reads again after that commit, tell it which lines the person accepted through this step. A standing approval never accepts one. The heading may set a line's layout, never what it gives away: like an issue, a line, its commit message and the PR body say what gets past and where, never the input, command or steps that do it.
 
 A decision a reviewer puts to the person you're working for (security-reviewer's **Decisions for you**) isn't sorted: give it to them as the reviewer stated it and wait for their answer, which a standing approval never gives. Code changed on that answer counts as acting on a finding for step 4.

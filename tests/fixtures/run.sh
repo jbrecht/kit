@@ -266,7 +266,7 @@ paid() {
     agent=$(conf "$f" agent) brief=$(conf "$f" brief) t=$(conf "$f" test) issue=$(conf "$f" issue) need=""
     # The gate must run the tests; a reviewer may skip them, so it isn't held to it.
     [[ $agent == release-engineer ]] && need=$t
-    allow="Agent,Skill,Bash($kit/scripts/scope.sh),Bash($kit/scripts/scope.sh *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git status *),Bash(git rev-parse *),Bash(git merge-base *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr list *)"
+    allow="Agent,Skill,Bash($kit/scripts/scope.sh),Bash($kit/scripts/scope.sh *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git ls-tree *),Bash(git status *),Bash(git rev-parse *),Bash(git merge-base *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr list *)"
     [[ -n $t ]] && allow="$allow,Bash($t)"
     # A shell runner may be called by its absolute path too.
     [[ $t == "sh tests/"* ]] && allow="$allow,Bash(sh $r/${t#sh })"

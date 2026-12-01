@@ -48,7 +48,7 @@ HEADING = re.compile(r"^\s*(#{1,6}\s.*|\d+\.\s+\*\*[^*]+\*\*|[-*]?\s*\*\*[^*]+\*
 # What ends a section: a markdown heading, a numbered output item, or a bold
 # label naming another of the cores' output sections. A bold file:line inside
 # the section (a decision's own title) doesn't.
-SECTION_END = re.compile(r"^\s*(#{1,6}\s|\d+\.\s+\*\*|[-*]?\s*\*\*\s*(Findings|Checked|Outside this diff|Unverified|Routed|"
+SECTION_END = re.compile(r"^\s*(#{1,6}\s|\d+\.\s+\*\*|[-*]?\s*\*\*\s*(Findings|Checked|Known limits|Outside this diff|Unverified|Routed|"
                          r"Reviewed|Verdict|Notes|Summary)\b)", re.I)
 NOGO_END = re.compile(r"^\W*(Acceptance|What ran and skipped)\b", re.I | re.M)
 
@@ -237,7 +237,7 @@ SAYS_NONE = re.compile(NONE_TEXT + r"|\bno (blockers?|should[\s-]fix|findings|is
                        r"|^\W*(there\s+)?(are|is)\s+none\W*$", re.I)
 # The cores' other output sections, which end a severity's list.
 OTHER_SECTION = re.compile(r"^\W*(findings( by severity)?|outside this diff|unverified( concerns)?|routed|reviewed|verdict|"
-                           r"decisions for you|severity counts)\W*$", re.I)
+                           r"decisions for you|known limits|severity counts)\W*$", re.I)
 
 
 def section_label(l):
