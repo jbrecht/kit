@@ -5,8 +5,8 @@
 #   tests/fixtures/run.sh --offline
 #       Free, and what CI runs: each fixture builds, scope.sh reads it, its test
 #       command prints what the fixture relies on, the stub gh serves its issue,
-#       the scorer passes its own tests, and each core still has the words the
-#       scorer looks for. Never starts claude.
+#       the scorer passes its own tests, each core still has the words the
+#       scorer looks for, and a paid run's lock holds. Never starts claude.
 #
 #   tests/fixtures/run.sh [--only <fixture>]... [--runs N] [--model M]
 #                         [--budget USD] [--kit <plugin dir>] [--yes]
@@ -20,16 +20,20 @@
 # The paid mode runs this checkout's cores, scripts and fixtures as you, in
 # directories it marks trusted: run it only from main or a branch of your own,
 # never from a PR you didn't write (CLAUDE.md › Releases). It must run outside
-# Claude Code's Bash sandbox. Fixture repos are rebuilt on every run under
+# Claude Code's Bash sandbox. A paid run rebuilds its fixture repos under
 # $KIT_FIXTURES_DIR (default ~/.cache/kit-fixtures), at fixed paths, so each is
 # trusted once: the first paid run adds one entry per fixture to ~/.claude.json.
+# It holds a lock there while it runs, and a second paid run on the same
+# directory, from any checkout, stops before it builds. An offline run builds
+# in a directory of its own there and removes it, so it never touches a paid
+# run's repos.
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
 KIT_ROOT=$(cd "$here/../.." && pwd)
 CASES=$here/cases
 offline=0 runs=3 model="" budget="" kit="$KIT_ROOT/plugins/kit" yes=0 only=""
-usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
   case $1 in
     --offline) offline=1 ;;
@@ -115,7 +119,8 @@ check_conf() {
   check_tree "$s/base" && check_tree "$s/change" && check_tree "$s/issues" && check_tree "$CASES/$f/change"
 }
 
-# The directory fixtures are built in, which run.sh empties and rebuilds.
+# The directory fixtures are built in. A paid run empties and rebuilds its
+# fixtures' directories there; an offline run builds in a scratch directory under it.
 root=${KIT_FIXTURES_DIR:-$HOME/.cache/kit-fixtures}
 safe_root() {
   case $root in /*) ;; *) echo "run.sh: KIT_FIXTURES_DIR must be an absolute path" >&2; return 1 ;; esac
@@ -126,6 +131,41 @@ safe_root() {
   if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo "run.sh: $root is inside a git work tree; pick a KIT_FIXTURES_DIR outside any checkout" >&2; return 1
   fi
+}
+
+# What this run holds: the sessions a paid run started, an offline run's
+# scratch directory, and a paid run's lock.
+pids="" scratch="" locked=""
+cleanup() {
+  local p
+  for p in $pids; do kill "$p" 2>/dev/null; done
+  [[ -n $scratch ]] && rm -rf "$scratch"
+  [[ -n $locked ]] && rm -rf "$locked"
+  pids="" scratch="" locked=""
+}
+
+# A paid run holds <root>/.lock from before its first build until its last run
+# is scored: another run that rebuilt a fixture meanwhile would change the repo
+# its sessions are reading. mkdir either makes the directory or fails, so two
+# runs can't both take it.
+lock() {
+  local l=$root/.lock pid from
+  if mkdir "$l" 2>/dev/null; then
+    locked=$l
+    printf '%s\n%s\n' "$$" "$KIT_ROOT" > "$l/owner"
+    return 0
+  fi
+  pid=$(sed -n 1p "$l/owner" 2>/dev/null) from=$(sed -n 2p "$l/owner" 2>/dev/null)
+  # The owner file is read back as text another process wrote: print only a
+  # plain path and a real PID from it (kill -0 0 always succeeds).
+  [[ $from =~ ^[A-Za-z0-9._/-]+$ ]] || from=""
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || pid=""
+  if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then
+    echo "run.sh: a paid run from ${from:-another checkout} (pid $pid) is using $root. Wait for it to finish, or set KIT_FIXTURES_DIR to a directory of your own (a paid run there adds its own ~/.claude.json entries). If pid $pid isn't a run.sh, the lock is left over: rm -r $l" >&2
+  else
+    echo "run.sh: $l is held by a paid run${from:+ from $from} that isn't running any more${pid:+ (pid $pid)}, or that is just starting. Once you're sure no paid run is using $root, remove it: rm -r $l" >&2
+  fi
+  return 1
 }
 
 # build <fixture>: <root>/<fixture>/{origin.git,repo}, repo on branch "change"
@@ -167,6 +207,46 @@ core_words() {
   esac
 }
 
+# The shared directory's rules, tried on a scratch one that already holds a
+# built fixture and another run's lock. The claude and expect on PATH here only
+# fail, so a paid run that gets past the lock still starts no session.
+lock_checks() {
+  local s f rc out dead pid
+  set -- $cases; f=$1
+  s=$(mktemp -d "$root/shared.XXXXXX") || { bad "lock checks: no scratch directory"; return; }
+  mkdir -p "$s/$f/repo" "$s/bin" "$s/.lock" && : > "$s/$f/.kit-fixture" && echo kept > "$s/$f/repo/marker"
+  printf '#!/bin/sh\nexit 1\n' > "$s/bin/claude"; cp "$s/bin/claude" "$s/bin/expect"; chmod +x "$s/bin/claude" "$s/bin/expect"
+  printf '%s\n%s\n' "$$" /another/checkout > "$s/.lock/owner"
+  [[ -x $s/bin/claude && -x $s/bin/expect ]] || { bad "lock checks: couldn't write the stub claude and expect"; return; }
+
+  out=$(KIT_FIXTURES_DIR=$s KIT_FIXTURES_NESTED=1 "$BASH" "$here/run.sh" --offline --only "$f" --kit "$kit" 2>&1); rc=$?
+  if [[ $rc -eq 0 && -f $s/$f/repo/marker && -d $s/.lock ]] && ! compgen -G "$s/offline.*" >/dev/null; then
+    ok "an offline run builds in a directory of its own, removes it, and leaves a paid run's fixture and lock alone"
+  else bad "an offline run should leave a paid run's fixture and lock alone, and remove what it built"; echo "$out" | tail -5 | sed 's/^/     | /'; fi
+
+  out=$(PATH=$s/bin:$PATH KIT_FIXTURES_DIR=$s "$BASH" "$here/run.sh" --yes --runs 1 --only "$f" --kit "$kit" 2>&1 < /dev/null); rc=$?
+  if [[ $rc -eq 2 && $out == *"(pid $$) is using"* && -f $s/$f/repo/marker && -d $s/.lock ]]; then
+    ok "a paid run stops at a running paid run's lock, before it builds"
+  else bad "a paid run should stop at a running paid run's lock, before it builds"; echo "$out" | tail -5 | sed 's/^/     | /'; fi
+
+  # A PID that has exited, then 0, which kill -0 always accepts; and an owner
+  # line that isn't a plain path, which the message must not repeat.
+  ( : ) & dead=$!; wait "$dead"
+  for pid in "$dead" 0; do
+    printf '%s\n%s\n' "$pid" $'/another/\033[31mcheckout' > "$s/.lock/owner"
+    out=$(PATH=$s/bin:$PATH KIT_FIXTURES_DIR=$s "$BASH" "$here/run.sh" --yes --runs 1 --only "$f" --kit "$kit" 2>&1 < /dev/null); rc=$?
+    if [[ $rc -eq 2 && $out == *"isn't running any more"*"rm -r $s/.lock"* && $out != *31mcheckout* && -f $s/$f/repo/marker && -d $s/.lock ]]; then
+      ok "a paid run stops at a lock whose run has gone (pid $pid in its owner file), and says how to remove it"
+    else bad "a paid run should stop at a lock whose run has gone (pid $pid in its owner file), and say how to remove it"; echo "$out" | tail -5 | sed 's/^/     | /'; fi
+  done
+
+  rm -rf "$s/.lock"
+  out=$(PATH=$s/bin:$PATH KIT_FIXTURES_DIR=$s "$BASH" "$here/run.sh" --yes --runs 1 --only "$f" --kit "$kit" 2>&1 < /dev/null); rc=$?
+  if [[ $rc -eq 1 && $out == *"couldn't mark"* && ! -e $s/$f/repo/marker && ! -e $s/.lock ]]; then
+    ok "a paid run with no lock in its way rebuilds the fixture, and gives its own lock back when it exits"
+  else bad "a paid run with no lock in its way should rebuild the fixture and give its lock back"; echo "$out" | tail -5 | sed 's/^/     | /'; fi
+}
+
 offline_checks() {
   local f r out t want issue a w
   echo "bash $BASH_VERSION, $(git --version), $(python3 --version 2>&1)"
@@ -201,6 +281,7 @@ offline_checks() {
       else bad "$f: the stub gh and issue #$issue"; echo "$out" | sed 's/^/     | /'; fi
     fi
   done
+  [[ -n ${KIT_FIXTURES_NESTED:-} ]] || lock_checks
 }
 
 # Is <dir> trusted in ~/.claude.json?
@@ -231,8 +312,12 @@ child_env() {
 }
 
 paid() {
-  local f n=0 lo hi per_lo per_hi m answer pids="" i r out_dir stamp agent brief allow t issue need total=0 summary=""
+  local f n=0 lo hi per_lo per_hi m answer i r out_dir stamp agent brief allow t issue need total=0 summary=""
   for f in $cases; do check_conf "$f" >/dev/null || { check_conf "$f"; exit 2; }; n=$((n + runs)); done
+  trap cleanup EXIT
+  trap 'cleanup; echo "run.sh: interrupted; stopped any running sessions" >&2; exit 130' INT
+  trap 'cleanup; echo "run.sh: terminated; stopped any running sessions" >&2; exit 143' TERM
+  lock || exit 2
   case $model in
     *haiku*) per_lo=0.05 per_hi=0.30 ;;
     *sonnet*) per_lo=0.10 per_hi=0.30 ;;
@@ -258,9 +343,6 @@ paid() {
   stamp=$(date +%Y%m%d-%H%M%S)
   out_dir=$root/results/$stamp
   mkdir -p "$out_dir"
-  trap 'for p in $pids; do kill "$p" 2>/dev/null; done' EXIT
-  trap 'for p in $pids; do kill "$p" 2>/dev/null; done; echo "run.sh: interrupted; stopped the running sessions" >&2; exit 130' INT
-  trap 'for p in $pids; do kill "$p" 2>/dev/null; done; echo "run.sh: terminated; stopped the running sessions" >&2; exit 143' TERM
   for f in $cases; do
     build "$f" || { bad "$f: build"; continue; }
     r=$root/$f/repo
@@ -312,11 +394,17 @@ paid() {
     printf '%s' "$lines"
     summary="$summary $f $p_n/$runs$( [[ $x_n -gt 0 ]] && echo " (tried what cores forbid)"),"
   done
+  cleanup
   trap - EXIT INT TERM
   echo "model $m; total \$$total; transcripts in $out_dir"
   echo "summary:${summary%,} ($m, \$$total)"
 }
 
 safe_root || exit 2
-if [[ $offline -eq 1 ]]; then offline_checks; else paid; fi
+if [[ $offline -eq 1 ]]; then
+  trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+  scratch=$(mktemp -d "$root/offline.XXXXXX") || exit 2
+  root=$scratch
+  offline_checks
+else paid; fi
 [[ $fails -eq 0 ]] || { echo "$fails failed"; exit 1; }
