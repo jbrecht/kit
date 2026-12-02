@@ -20,4 +20,4 @@ kit is a Claude Code plugin marketplace (`jbrecht`) with one plugin, `kit`: agen
 - `CLAUDE.md`: the release rules and the rules for writing cores. A diff that changes either updates it.
 - The cores themselves, and kit's own extensions in `.claude/kit/`. Cores name each other's steps, tiers, headings and output sections (`kit:do-issue` and `kit:release-engineer` cite `kit:review`; every agent core lists its own extension headings), and the extensions fill those headings in. A rename or a changed rule is searched across `plugins/kit/` and `.claude/kit/`.
 - `plugins/kit/skills/roadmap/references/`: templates repos copy (the CLAUDE.md Roadmap section, the product-manager extension). A change to what they describe updates them.
-- claude-kit's `docs/architecture.md`, in John's private setup repo, also describes the extension headings and the review tiers. It can't change in this diff: when the diff makes it stale, say so under **Outside this diff**.
+- rig's `docs/architecture.md`, in John's private setup repo, also describes the extension headings and the review tiers. It can't change in this diff: when the diff makes it stale, say so under **Outside this diff**.
