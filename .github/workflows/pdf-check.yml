@@ -1,0 +1,34 @@
+name: PDF check
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - plugins/kit/skills/pdf-check/**
+      - .github/workflows/pdf-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    # One back end each: Swift/PDFKit runs only on macOS, and only it lists links; poppler on Linux.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            backend: pdfkit
+          - os: ubuntu-latest
+            backend: poppler
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install poppler
+        if: matrix.backend == 'poppler'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+
+      - name: Run the selftest
+        run: python3 -I plugins/kit/skills/pdf-check/scripts/selftest.py --backend ${{ matrix.backend }}
