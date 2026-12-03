@@ -2,6 +2,15 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## v1.9.0
+
+- `/kit:copywriter`, a new skill, writes and revises the words people read in a product with the person, to a voice guide the repo keeps, and `kit:copy-reader`, a new read-only agent, gives that copy a cold read.
+  - The skill does three jobs. To set or change a voice, it inventories the copy, asks what the repo can't tell it, rewrites the same real passages in two to four candidate voices beside the current copy, shows them rendered in place, and stops for the person's pick; then it writes the guide (`docs/voice.md` unless the repo names another: readers, the voice in three to five traits with real pairs, person and names, words, mechanics, surfaces, samples, and a status line) and tests it by having `kit:copy-reader` read a passage written from the guide alone. To write or revise, it takes the lines that carry a page to the person one at a time with options and a recommendation, puts routine strings in one table, traces every claim to a source or asks, renders the copy in place, and runs one `kit:copy-reader` round on the finished page. To audit, it reports slips, names, untraced claims and missing strings, and stops for the person's pick. Setting the voice changes the guide and nothing else.
+  - The agent reads in a fixed order: a first read of the copy as its reader meets it, before it opens the voice guide, the source or the skill's extension, written down before it reads again; then the copy against the guide; then every checkable claim, marked traced, stronger than its source, untraced or contradicted; then the slot (wrapping, truncation, titles and descriptions, alt text, link text). A line it would have written differently isn't a finding, and it offers at most one replacement line per finding. Its report: Reviewed, First read, Findings tagged Blocker / Should fix / Nit, Claims, Decisions for you, Outside this read.
+  - `kit:review`'s routing table doesn't change: nothing routes a diff to copy-reader unless a repo's own table does.
+
+Extension headings: none must change. A repo can add `.claude/kit/skills/copywriter.md` with `## Readers`, `## Voice guide`, `## Where the copy lives`, `## Facts` and `## Showing copy`; `kit:copy-reader` reads those too, after its first read. A repo can add `.claude/kit/agents/copy-reader.md` with *Repo context*, *What to check*, *Defaults* and *Extra output*.
+
 ## v1.8.1
 
 - Every core that runs commands (code-reviewer, designer, product-manager, qa-engineer, release-engineer, security-reviewer, trust-safety-reviewer) now says to run one command per Bash call, with nothing chained on by `&&`, `||` or `;` (#174). Claude Code's permission check judges each part of a chained command on its own, so a part the session doesn't allow got the whole call refused or stopped for approval: the gate's `sh tests/x.test.sh && echo …` and a reviewer's `git grep … && …` did in 4 of 15 fixture runs.
