@@ -389,7 +389,7 @@ fi
 
 # --- the script and the cores ------------------------------------------------
 ok_if "scope.sh is executable in git" test "$(git -C "$KIT" ls-files -s plugins/kit/scripts/scope.sh | cut -c1-6)" = 100755
-for a in code-reviewer designer qa-engineer release-engineer security-reviewer trust-safety-reviewer; do
+for a in code-reviewer copy-reader designer qa-engineer release-engineer security-reviewer trust-safety-reviewer; do
   f=$KIT/plugins/kit/agents/$a.md
   ok_if "$a names scope.sh" grep -qF '${CLAUDE_PLUGIN_ROOT}/scripts/scope.sh' "$f"
   ok_if "$a runs no fetch and no \$(…)" eval "! grep -nE '\`git fetch|\\\$\\(' '$f'"
