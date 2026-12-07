@@ -46,7 +46,7 @@ class Repo(unittest.TestCase):
 
     def run_spec(self, *args, stdin=None):
         p = subprocess.run([sys.executable, "-I", SCRIPT] + list(args), cwd=self.d, input=stdin,
-                           capture_output=True, text=True, env=dict(os.environ, **GIT_ENV))
+                           capture_output=True, text=True, env=dict(os.environ, **GIT_ENV), timeout=120)
         self.out = p.stdout + p.stderr
         return p.returncode
 
@@ -86,7 +86,7 @@ class Lint(Repo):
             self.expect(1, "lint", has=['spec/blocks.md:8: "'])
             self.edit("spec/blocks.md", "### BLK-2: %s a blocked" % phrase, "### BLK-2: A blocked")
 
-    def test_phrase_across_a_line_break_space(self):
+    def test_phrase_across_a_tab(self):
         self.edit("spec/blocks.md", "takes effect at once", "takes effect for\tnow")
         self.expect(1, "lint", has=['"for now"'])
 
@@ -109,7 +109,8 @@ class Lint(Repo):
         self.expect(1, "lint", has=["only the open questions file (open-questions.md) uses the prefix OQ"])
 
     def test_generated_block_is_skipped(self):
-        # The fixture's generated block holds "previously_attending", a table and no rule IDs.
+        # The fixture's generated block holds "previously" and "no longer", a table and no rule IDs.
+        self.assertIn("previously", self.read("spec/events.md"))
         self.expect(0, "lint")
 
     def test_generated_block_that_never_closes(self):
@@ -201,6 +202,29 @@ class Lint(Repo):
         os.symlink(self.path("spec/blocks.md"), self.path("spec/link.md"))
         self.expect(1, "lint", has=["spec/link.md: a symlink"])
 
+    def test_a_symlink_of_any_name_is_refused(self):
+        os.symlink("../outside.txt", self.path("spec/blocks.md.spec-tmp"))
+        os.symlink("../outside.txt", self.path("changes/42-hosts-see-blocks.md.spec-tmp"))
+        os.symlink("../../outside.txt", self.path("changes/archive/notes"))
+        self.expect(1, "lint", has=["spec/blocks.md.spec-tmp: a symlink", "changes/42-hosts-see-blocks.md.spec-tmp: a symlink",
+                                    "changes/archive/notes: a symlink"])
+
+    def test_indented_rule_heading_is_a_rule(self):
+        self.edit("spec/blocks.md", "### BLK-3:", "  ### BLK-3:")
+        self.expect(0, "lint", has=["6 rules"])
+
+    def test_long_lines_lint_quickly(self):
+        import time
+        self.edit("spec/blocks.md", "## Visibility", "## V" + " " * 300000 + "x\n#" + " " * 300000)
+        start = time.time()
+        self.run_spec("lint")
+        self.assertLess(time.time() - start, 5)
+
+    def test_unreadable_archive_is_reported(self):
+        with open(self.path("changes/archive/2026-12-01-50-bad.md"), "wb") as f:
+            f.write(b"# Bad\n\nIssue: #50\n\xff\xfe\n")
+        self.expect(1, "lint", has=["changes/archive/2026-12-01-50-bad.md: can't read"])
+
     def test_crlf_spec_reads_like_lf(self):
         text = self.read("spec/blocks.md")
         with open(self.path("spec/blocks.md"), "w", newline="") as f:
@@ -274,6 +298,12 @@ class LintChange(Repo):
         self.expect(1, "lint", has=["hosts/../../escape.md: a new file's name stays inside the spec folder",
                                     "a new file is `- <name>.md: <Title> (<PREFIX>)`"])
 
+    def test_unreadable_change_is_a_problem_not_a_crash(self):
+        with open(self.path("changes/51-bad.md"), "wb") as f:
+            f.write(b"# Bad\n\nIssue: #51\n\xff\n")
+        self.expect(1, "lint", has=["changes/51-bad.md: can't read"], lacks=["Traceback"])
+        self.expect(0, "refs", "--pending", lacks=["Traceback"])
+
     def test_archive_is_not_linted_as_in_flight(self):
         # The archived change's base (0badc0de) matches nothing; it was merged long ago.
         self.expect(0, "lint", has=["1 changes in flight"])
@@ -314,6 +344,12 @@ class Refs(Repo):
         self.write(".spec.json", '{"spec": "spec", "changes": "changes"}')
         self.expect(2, "refs", has=["nothing to scan"])
 
+    def test_symlinks_and_devices_are_skipped(self):
+        os.symlink("/dev/zero", self.path("tests/zero.test.js"))
+        os.symlink(self.path("../outside.txt"), self.path("tests/out.test.js"))
+        self.write("../outside.txt", "BLK-9\n")
+        self.expect(0, "refs")
+
     def test_binary_files_are_skipped(self):
         with open(self.path("tests/blob.bin"), "wb") as f:
             f.write(b"\0BLK-9\0")
@@ -335,6 +371,21 @@ class Stamp(Repo):
         before = self.tree()
         self.expect(0, "stamp", C42, has=["BLK-3: bd0e90e7 (unchanged)"])
         self.assertEqual(before, self.tree())
+
+    def test_stamp_refuses_a_change_that_doesnt_lint(self):
+        self.edit(C42, "Issue: #42\n", "")
+        before = self.tree()
+        self.expect(1, "stamp", C42, has=["goes on its own line after the title", "stamp: nothing written"])
+        self.assertEqual(before, self.tree())
+
+    def test_stamp_never_writes_through_a_planted_link(self):
+        self.write("../outside.txt", "untouched\n")
+        os.symlink("../../outside.txt", self.path("changes/42-hosts-see-blocks.md.spec-tmp"))
+        self.edit(C42, "<!-- spec-base: bd0e90e7 -->", "<!-- spec-base: 00000000 -->")
+        self.expect(0, "stamp", C42)
+        self.assertEqual(self.read("../outside.txt"), "untouched\n")
+        self.assertTrue(os.path.islink(self.path("changes/42-hosts-see-blocks.md.spec-tmp")))
+        self.assertFalse([n for n in os.listdir(self.path("changes")) if n.endswith(".tmp")])
 
     def test_stamp_refuses_a_missing_rule_and_writes_nothing(self):
         self.edit(C42, "### BLK-2\n", "### BLK-7\n")
@@ -461,7 +512,36 @@ class Merge(Repo):
 
     def test_spec_that_doesnt_lint_blocks_the_merge(self):
         self.edit("spec/events.md", "### EVT-2: An event has one host.", "### EVT-2: An event has one host for now.")
-        self.refused("the spec doesn't lint clean before the merge")
+        self.refused("the spec doesn't lint clean before the merge", 'spec/events.md:23: "for now"')
+
+    def test_merge_never_writes_through_a_planted_link(self):
+        self.write("../outside.txt", "untouched\n")
+        os.symlink("../../outside.txt", self.path("spec/blocks.md.spec-tmp"))
+        self.refused("spec/blocks.md.spec-tmp: a symlink")
+        self.assertEqual(self.read("../outside.txt"), "untouched\n")
+
+    def test_new_file_under_a_file(self):
+        self.edit(C42, "## Added\n", "## New files\n- blocks.md/x.md: X (XX)\n- a.md: A (AA)\n- a.md/b.md: B (BB)\n\n## Added\n")
+        self.refused("blocks.md/x.md (New files): blocks.md is a file, not a folder",
+                     "a.md/b.md (New files): a.md is a file, not a folder")
+
+    def test_rules_after_one_anchor_keep_their_order(self):
+        self.edit(C42, "Neither member sees the mark.\n", "Neither member sees the mark.\n\n"
+                  "### BLK-6: A host's mark names no reason.\n<!-- spec-after: BLK-3 -->\n\n"
+                  "### BLK-7: A host can clear a mark.\n<!-- spec-after: BLK-4 -->\n")
+        self.expect(0, "merge", C42)
+        text = self.read("spec/blocks.md")
+        order = [text.index(i) for i in ("### BLK-3", "### BLK-4", "### BLK-7", "### BLK-6")]
+        self.assertEqual(order, sorted(order), text)
+
+    def test_after_a_rule_added_later_in_the_change(self):
+        self.edit(C42, "<!-- spec-after: BLK-3 -->", "<!-- spec-after: BLK-6 -->")
+        self.edit(C42, "Neither member sees the mark.\n", "Neither member sees the mark.\n\n"
+                  "### BLK-6: A host's mark names no reason.\n")
+        self.refused("BLK-4 (Added): spec-after BLK-6, which comes later in this change")
+
+    def test_impossible_date(self):
+        self.expect(2, "merge", "--date", "2026-13-45", C42, has=["--date is a real date"])
 
     def test_change_that_doesnt_lint_is_refused(self):
         self.edit(C42, "Issue: #42\n", "")
@@ -517,8 +597,10 @@ class Merge(Repo):
         os.symlink(outside, self.path("spec/hosts"))
         self.edit(C42, "## Added\n", "## New files\n- hosts/seating.md: Seating (SEAT)\n\n## Added\n"
                   "### SEAT-1: A rule.\n\n")
+        before = self.tree()
         self.expect(1, "merge", C42)
         self.assertEqual(os.listdir(outside), [])
+        self.assertEqual(before, self.tree())
 
 
 class Gate(Repo):
@@ -560,12 +642,8 @@ class Gate(Repo):
         self.gate(0, ["src/a.ts"], "--labels", "spec-ok", "--pr-body", "../body.txt")
 
     def test_base_from_git(self):
-        def git(*a):
-            subprocess.run(["git"] + list(a), cwd=self.d, check=True, capture_output=True, env=dict(os.environ, **GIT_ENV))
-        git("init", "-q", "-b", "main")
-        git("add", "-A")
-        git("commit", "-qm", "base")
-        git("switch", "-qc", "work")
+        git = self.git
+        self.on_branch()
         self.write("src/blocks.ts", "export {}\n")
         git("add", "-A")
         git("commit", "-qm", "code")
@@ -576,8 +654,42 @@ class Gate(Repo):
         self.expect(0, "gate", "--base", "main", has=["the spec changed with them"])
         self.expect(2, "gate", "--base=--output=x", has=["--base takes a ref"])
 
+    def git(self, *a):
+        subprocess.run(["git"] + list(a), cwd=self.d, check=True, capture_output=True, env=dict(os.environ, **GIT_ENV))
+
+    def on_branch(self):
+        self.git("init", "-q", "-b", "main")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        self.git("switch", "-qc", "work")
+
     def test_a_rename_out_of_code_counts_both_sides(self):
-        self.gate(1, ["src/old.ts", "docs/old.ts"])
+        self.write("src/old.ts", "export const a = 1;\nexport const b = 2;\n")
+        self.on_branch()
+        os.makedirs(self.path("docs"))
+        self.git("mv", "src/old.ts", "docs/old.ts")
+        self.git("commit", "-qm", "move")
+        self.expect(1, "gate", "--base", "main", has=["  src/old.ts"])
+
+    def test_the_base_config_judges_the_pr(self):
+        self.on_branch()
+        self.write("src/charge.js", "x\n")
+        self.write(".spec.json", '{"spec": "spec", "changes": "changes", "not_behavior": ["**"]}')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "loosen")
+        self.expect(1, "gate", "--base", "main", has=["  src/charge.js", "  .spec.json"])
+
+    def test_config_edit_alone_needs_the_spec_or_the_label(self):
+        self.gate(1, [".spec.json"], has=["  .spec.json"])
+
+    def test_slow_body_and_globs(self):
+        import time
+        self.write("../body.txt", "\n" * 65536 + "x")
+        start = time.time()
+        self.gate(1, ["src/a.ts"], "--labels", "no-spec-impact", "--pr-body", "../body.txt")
+        self.assertLess(time.time() - start, 5)
+        self.write(".spec.json", '{"spec": "spec", "changes": "changes", "not_behavior": ["' + "**a" * 10 + '!"]}')
+        self.gate(2, ["src/a.ts"], has=["more than 8 wildcards"])
 
 
 class Config(Repo):
@@ -600,6 +712,12 @@ class Config(Repo):
         self.expect(2, "lint", has=["unknown key spek"])
         self.write(".spec.json", '{"spec": "spec", "changes": "spec/changes"}')
         self.expect(2, "lint", has=["spec and changes must be separate folders"])
+        self.write(".spec.json", '{"spec": "spec", "changes": "changes", "archive": "."}')
+        self.expect(2, "lint", has=["'archive' can't be the repo's top"])
+        self.write(".spec.json", '{"spec": ".", "changes": "changes"}')
+        self.expect(2, "lint")
+        self.write(".spec.json", '{"spec": "docs/spec", "changes": "changes", "archive": "docs"}')
+        self.expect(2, "lint", has=["archive must be a folder of its own"])
 
     def test_not_json(self):
         self.write(".spec.json", "spec: spec\n")

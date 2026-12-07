@@ -25,10 +25,11 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 PREFIX = r"[A-Z][A-Z0-9]{1,5}"
 TITLE_RE = re.compile(r"^# (\S.*?) \((" + PREFIX + r")\)$")
-HEADING_RE = re.compile(r"^(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
+HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(\S(?:.*\S)?))?[ \t]*$")
 RULE_HEAD_RE = re.compile(r"^((" + PREFIX + r")-([1-9][0-9]*)): (\S.*)$")
 BARE_ID_RE = re.compile(r"^((" + PREFIX + r")-([1-9][0-9]*))$")
 LOOKS_LIKE_ID = re.compile(r"^" + PREFIX + r"-[0-9]+\b")
@@ -41,7 +42,9 @@ ISSUE_RE = re.compile(r"^Issue: (#[1-9][0-9]*|https://github\.com/[\w.-]+/[\w.-]
 NEW_FILE_RE = re.compile(r"^- ([A-Za-z0-9_][A-Za-z0-9_./-]*\.md): (\S.*?) \((" + PREFIX + r")\)$")
 REASON_RE = re.compile(r"^Reason: \S")
 HEX8_RE = re.compile(r"^[0-9a-f]{8}$")
-NO_IMPACT_RE = re.compile(r"^\s*No spec impact:\s*(\S.*)$", re.IGNORECASE | re.MULTILINE)
+NO_IMPACT_RE = re.compile(r"^[ \t]*No spec impact:[ \t]*(\S.*)$", re.IGNORECASE | re.MULTILINE)
+MAX_WILDCARDS = 8
+MAX_READ = 5 * 1024 * 1024
 SECTIONS = ("New files", "Added", "Modified", "Removed")
 BANNED = ["previously", "formerly", "used to", "no longer", "for now", "for the time being",
           "at the moment", "TBD", "TODO", "we decided"]
@@ -60,10 +63,12 @@ def die(msg):
 # ---------------------------------------------------------------- config
 
 class Config:
-    def __init__(self, path):
+    def __init__(self, path, text=None):
         try:
-            with open(path, encoding="utf-8") as f:
-                raw = json.load(f)
+            if text is None:
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+            raw = json.loads(text)
         except FileNotFoundError:
             raise ConfigError("no config at %s: pass --config, or add .spec.json at the repo's top" % path)
         except (OSError, ValueError) as e:
@@ -95,6 +100,12 @@ class Config:
         self.archive = self.inside(s("archive", os.path.join(s("changes"), "archive")), "archive")
         if self.spec == self.changes or under(self.changes, self.spec) or under(self.spec, self.changes):
             raise ConfigError("%s: spec and changes must be separate folders" % path)
+        for key, d in (("spec", self.spec), ("changes", self.changes), ("archive", self.archive)):
+            if d == self.base:
+                raise ConfigError("%s: %r can't be the repo's top" % (path, key))
+        if under(self.spec, self.archive) or under(self.changes, self.archive) or under(self.archive, self.spec):
+            raise ConfigError("%s: archive must be a folder of its own, outside spec" % path)
+        self.path = os.path.realpath(os.path.abspath(path))
         self.open_questions = s("open_questions", "open-questions.md")
         self.banned = BANNED + lst("banned", [])
         self.label = s("label", "no-spec-impact")
@@ -120,6 +131,12 @@ def under(p, d):
 
 
 def glob_re(pat):
+    while "***" in pat:
+        pat = pat.replace("***", "**")
+    while "**/**" in pat:
+        pat = pat.replace("**/**", "**")
+    if pat.count("*") + pat.count("?") > MAX_WILDCARDS:
+        raise ConfigError("glob %r has more than %d wildcards" % (pat, MAX_WILDCARDS))
     out, i = "", 0
     while i < len(pat):
         if pat.startswith("**/", i):
@@ -161,12 +178,11 @@ def md_files(d, cfg, problems):
         dirs.sort()
         for name in sorted(files):
             p = os.path.join(root, name)
-            if not name.endswith(".md"):
-                continue
             if os.path.islink(p):
                 problems.append((cfg.rel(p), 0, "a symlink; spec.py doesn't follow links"))
                 continue
-            found.append(p)
+            if name.endswith(".md"):
+                found.append(p)
     return found
 
 
@@ -344,7 +360,7 @@ class Spec:
                     self.problems.append((f.rel, r.start + 1, "%s is also at %s:%d" % (r.id, g.rel, r0.start + 1)))
                 else:
                     self.rules[r.id] = (f, r)
-        self.archived = load_archive(cfg)
+        self.archived = load_archive(cfg, self.problems)
         for rid, (f, r) in self.rules.items():
             how = self.archived.get(rid)
             if how and how[0] == "Removed":
@@ -373,13 +389,14 @@ class Spec:
         return nums
 
 
-def load_archive(cfg):
+def load_archive(cfg, problems):
     """Each ID an archived change added, modified or removed: id -> (section, archive file)."""
-    out, problems = {}, []
+    out = {}
     for p in md_files(cfg.archive, cfg, problems):
         try:
             ch = Change(cfg, p, read_text(p))
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError) as e:
+            problems.append((cfg.rel(p), 0, "can't read: %s" % e))
             continue
         for e in ch.entries:
             if out.get(e.id, ("",))[0] != "Removed":
@@ -538,8 +555,7 @@ class Change:
             if e.section == "Removed" and e.reason is None:
                 self.err(e.at, "%s: a Removed rule needs a `Reason:` line" % e.id)
             if e.section != "Removed" and e.prefix != OQ:
-                kinds_e, _, _ = classify(e.content)
-                for line, (k, _, _) in zip(e.content, kinds_e):
+                for line in e.content:
                     for p in banned_in(cfg, line):
                         self.err(e.at, "%s: \"%s\": the spec says only what is true now" % (e.id, p))
         names = set()
@@ -559,10 +575,9 @@ def in_flight(cfg):
     if os.path.isdir(cfg.changes):
         for name in sorted(os.listdir(cfg.changes)):
             p = os.path.join(cfg.changes, name)
-            if name.endswith(".md") and os.path.isfile(p):
-                if os.path.islink(p):
-                    problems.append((cfg.rel(p), 0, "a symlink; spec.py doesn't follow links"))
-                    continue
+            if os.path.islink(p):
+                problems.append((cfg.rel(p), 0, "a symlink; spec.py doesn't follow links"))
+            elif name.endswith(".md") and os.path.isfile(p):
                 out.append(p)
     return out, problems
 
@@ -594,7 +609,11 @@ def cmd_lint(cfg, args):
     paths, p2 = in_flight(cfg)
     problems += p2
     for p in paths:
-        ch = Change(cfg, p, read_text(p))
+        try:
+            ch = Change(cfg, p, read_text(p))
+        except (OSError, UnicodeDecodeError) as e:
+            problems.append((cfg.rel(p), 0, "can't read: %s" % e))
+            continue
         problems += [(ch.rel, ln, msg) for ln, msg in ch.errors]
     report(problems)
     nrules = sum(len(f.rules) for f in spec.files)
@@ -634,7 +653,10 @@ def cmd_refs(cfg, args):
     if args.pending:
         paths, _ = in_flight(cfg)
         for p in paths:
-            ch = Change(cfg, p, read_text(p))
+            try:
+                ch = Change(cfg, p, read_text(p))
+            except (OSError, UnicodeDecodeError):
+                continue
             known |= {e.id for e in ch.entries if e.section == "Added"}
             prefixes |= {e.prefix for e in ch.entries} | {nf[2] for nf in ch.new_files}
     targets = [(t, t) for t in scan_targets(cfg, args.paths)]
@@ -642,9 +664,11 @@ def cmd_refs(cfg, args):
         targets.append((args.pr_body, "PR body"))
     bad, total, files = 0, 0, 0
     for path, label in targets:
+        if label != "PR body" and not os.path.isfile(path) or os.path.islink(path):
+            continue
         try:
             with open(path, "rb") as f:
-                data = f.read()
+                data = f.read(MAX_READ)
         except OSError as e:
             print("%s: can't read: %s" % (label, e))
             bad += 1
@@ -673,8 +697,11 @@ def find_rule(spec, rid):
 def cmd_stamp(cfg, args):
     ch = load_change(cfg, args.change)
     spec = Spec(cfg)
-    if ch.errors:
-        report([(ch.rel, ln, msg) for ln, msg in ch.errors if "spec-base" not in msg])
+    other = [(ch.rel, ln, msg) for ln, msg in ch.errors if "spec-base" not in msg]
+    if other:
+        report(other)
+        print("stamp: nothing written; fix the change first")
+        return 1
     lines = list(ch.lines)
     edits, missing = [], []
     for e in ch.entries:
@@ -751,12 +778,23 @@ def render(chunks):
     return "\n".join(lines) + "\n"
 
 
+def write_temp(path, text):
+    """Writes text to a new temp file beside path and returns its name. Refuses when path is a link."""
+    if os.path.islink(path):
+        raise OSError("%s is a symlink; spec.py doesn't write through links" % path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".spec-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return tmp
+
+
 def write(path, lines_or_text):
     text = lines_or_text if isinstance(lines_or_text, str) else "\n".join(lines_or_text) + "\n"
-    tmp = path + ".spec-tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    os.replace(write_temp(path, text), path)
 
 
 def cmd_merge(cfg, args):
@@ -764,15 +802,20 @@ def cmd_merge(cfg, args):
     spec = Spec(cfg)
     fails = []
     if spec.problems:
-        fails += ["the spec doesn't lint clean before the merge; run spec.py lint"]
+        fails += ["the spec doesn't lint clean before the merge:"]
+        fails += ["  %s:%d: %s" % (rel, ln, msg) if ln else "  %s: %s" % (rel, msg) for rel, ln, msg in spec.problems]
     fails += ["line %d: %s" % (ln, msg) for ln, msg in ch.errors]
     date = args.date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
-        die("--date is YYYY-MM-DD")
+    try:
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+            raise ValueError
+        datetime.date(int(date[:4]), int(date[5:7]), int(date[8:]))
+    except ValueError:
+        die("--date is a real date, YYYY-MM-DD")
     dest = os.path.join(cfg.archive, "%s-%s" % (date, os.path.basename(ch.path)))
     if os.path.exists(dest):
         fails.append("%s already exists" % cfg.rel(dest))
-    if ch.errors:
+    if ch.errors or spec.problems:
         return refuse(ch, fails)
 
     # Plan every edit on copies of the files, checking as we go.
@@ -787,6 +830,9 @@ def cmd_merge(cfg, args):
             fails.append("%s (New files): %s already exists" % (name, cfg.rel(os.path.join(cfg.spec, name))))
         elif prefix in file_of or prefix in spec.prefixes:
             fails.append("%s (New files): prefix %s is taken" % (name, prefix))
+        elif blocked_path(cfg.spec, name, [n[0] for n in ch.new_files]):
+            fails.append("%s (New files): %s is a file, not a folder" % (
+                name, blocked_path(cfg.spec, name, [n[0] for n in ch.new_files])))
         else:
             p = os.path.join(cfg.spec, name)
             chunks[p] = [Chunk(["# %s (%s)" % (title, prefix), ""])]
@@ -821,6 +867,8 @@ def cmd_merge(cfg, args):
     for p in chunks:
         chunks[p] = [c for c in chunks[p] if c is not None]
 
+    added_ids = [x.id for x in ch.entries if x.section == "Added"]
+    last_after = {}   # anchor -> the rule this change last put after it
     for e in [x for x in ch.entries if x.section == "Added"]:
         p = file_of.get(e.prefix)
         if not p:
@@ -838,7 +886,11 @@ def cmd_merge(cfg, args):
         new = Chunk(list(e.content), e.id, 0)
         cs = chunks[p]
         if e.after:
-            ap, k = locate(e.after)
+            ap, k = locate(last_after.get(e.after, e.after))
+            if e.after in added_ids and added_ids.index(e.after) > added_ids.index(e.id):
+                fails.append("%s (Added): spec-after %s, which comes later in this change; "
+                             "name a rule in the spec or one added above it" % (e.id, e.after))
+                continue
             if e.after in removed:
                 fails.append("%s (Added): spec-after %s, which this change removes" % (e.id, e.after))
                 continue
@@ -851,6 +903,7 @@ def cmd_merge(cfg, args):
             new.trailing = cs[k].trailing
             cs[k].trailing = 1
             cs.insert(k + 1, new)
+            last_after[e.after] = e.id
         else:
             last = cs[-1]
             if last.rule_id:
@@ -878,16 +931,35 @@ def cmd_merge(cfg, args):
             print("  would write %s" % cfg.rel(p))
         print("  would move it to %s" % cfg.rel(dest))
         return 0
-    for p in changed:
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        write(p, result[p])
-    os.makedirs(cfg.archive, exist_ok=True)
+    temps = []
+    try:
+        for p in changed:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            temps.append((write_temp(p, result[p]), p))
+        os.makedirs(cfg.archive, exist_ok=True)
+    except OSError as e:
+        for tmp, _ in temps:
+            os.unlink(tmp)
+        return refuse(ch, ["can't write: %s" % e])
+    for tmp, p in temps:
+        os.replace(tmp, p)
     os.replace(ch.path, dest)
     print("%s: merged (%s)" % (ch.rel, summary(ch)))
     for p in changed:
         print("  wrote %s" % cfg.rel(p))
     print("  moved it to %s" % cfg.rel(dest))
     return 0
+
+
+def blocked_path(spec_dir, name, new_names):
+    """The first folder on name's path that is a file on disk or another new file, or None."""
+    parts = name.split("/")[:-1]
+    for i in range(1, len(parts) + 1):
+        sub = "/".join(parts[:i])
+        p = os.path.join(spec_dir, sub)
+        if sub in new_names or (os.path.lexists(p) and not os.path.isdir(p)) or os.path.islink(p):
+            return sub
+    return None
 
 
 def summary(ch):
@@ -923,9 +995,20 @@ def cmd_gate(cfg, args):
                                  capture_output=True, check=True).stdout
         except (OSError, subprocess.CalledProcessError) as e:
             die("git diff against %s failed: %s" % (args.base, getattr(e, "stderr", b"").decode(errors="replace").strip() or e))
-        top = subprocess.run(["git", "-C", cfg.base, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True).stdout.strip()
+        top = os.path.realpath(subprocess.run(["git", "-C", cfg.base, "rev-parse", "--show-toplevel"],
+                                              capture_output=True, text=True).stdout.strip())
         files = [os.path.join(top, f) for f in out.decode("utf-8", "replace").split("\0") if f]
+        # The rules come from the base: a PR can't loosen the gate that judges it.
+        rel = os.path.relpath(cfg.path, top).replace(os.sep, "/")
+        shown = subprocess.run(["git", "-C", top, "cat-file", "blob", "%s:%s" % (args.base, rel)],
+                               capture_output=True)
+        if shown.returncode == 0:
+            try:
+                cfg = Config(cfg.path, text=shown.stdout.decode("utf-8"))
+            except (ConfigError, UnicodeDecodeError) as e:
+                die("%s's %s: %s" % (args.base, rel, e))
+        else:
+            print("gate: %s has no %s; using this branch's" % (args.base, rel))
     else:
         try:
             with open(args.files, encoding="utf-8") as f:
@@ -944,6 +1027,9 @@ def cmd_gate(cfg, args):
     for p in files:
         a = os.path.abspath(p)
         rel = os.path.relpath(a, cfg.base).replace(os.sep, "/")
+        if a == cfg.path:
+            behavior.append(rel)
+            continue
         if under(a, cfg.spec):
             spec_touched = True
             continue

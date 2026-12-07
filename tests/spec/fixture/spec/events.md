@@ -17,7 +17,7 @@ A member who said yes and then no drops off the list.
 <!-- spec-generated: npm run spec:schema -->
 | column | type |
 |---|---|
-| previously_attending | boolean |
+| attending | boolean, previously "maybe"; no longer null |
 <!-- /spec-generated -->
 
 ### EVT-2: An event has one host.
