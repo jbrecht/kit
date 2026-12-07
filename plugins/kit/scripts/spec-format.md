@@ -1,0 +1,155 @@
+# The spec and change format
+
+A repo that keeps a living spec writes it in this format, so `spec.py` can lint it, check citations of it, and merge a change into it without anyone rewriting files. The repo's extension names its folders: the current spec, the changes in flight, and their archive. The examples below use `spec/`, `changes/` and `changes/archive/`.
+
+## Spec files
+
+```markdown
+# Blocks (BLK)
+
+## Visibility
+
+### BLK-1: A member can block another member.
+Blocking takes effect at once and needs no approval from the blocked member.
+
+### BLK-3: A block does not hide attendance.
+Both members still see each other in an event's attendee list.
+```
+
+- **The title line names the file's prefix**: `# <Title> (<PREFIX>)`, the file's first non-blank line. A prefix is 2 to 6 capital letters or digits, starting with a letter. Each file has one prefix, and no two files share one.
+- **Every level-3 heading is a rule**: `### <PREFIX>-<N>: <statement>`. The prefix is the file's own. `N` is a whole number from 1 with no leading zero. The statement is one normative sentence; a one-sentence rule has no body.
+- **A rule runs from its heading to the line before the next heading of level 1, 2 or 3**, or the end of the file. Lines inside a fenced code block are never headings. A rule's body may hold paragraphs, lists, code and `####` headings.
+- **Nothing sits outside a rule** but the title, `##` section headings, blank lines and generated blocks. A sentence outside a rule is behavior with no ID, so lint refuses it.
+- **Every sentence is normative and in the present tense.** Lint refuses a spec that contains, in any case: `previously`, `formerly`, `used to`, `no longer`, `for now`, `for the time being`, `at the moment`, `TBD`, `TODO`, `we decided`. A repo may add phrases.
+- **IDs are never reused.** An ID that any archived change added or removed stays taken, even once its rule is gone. A test that still cites a removed rule then fails `spec.py refs` instead of quietly pointing at a new rule.
+- **Open questions live in one file**, the one the repo's extension names, in the same shape with the prefix `OQ`: `### OQ-4: Does a block hide a member's comments?`. It's exempt from the banned phrases. Nothing else in the spec says a point is undecided.
+
+### Generated blocks
+
+Facts the code already states, such as the database schema, are generated into the spec between two markers:
+
+```markdown
+<!-- spec-generated: npm run spec:schema -->
+…generated text…
+<!-- /spec-generated -->
+```
+
+The opening marker names the command that writes the block. Lint skips what's between the markers, and a change can't add, modify or remove anything in it. The repo's CI runs the command and fails when the block changes.
+
+### Citing a rule
+
+A test or a PR cites a rule by its bare ID: `BLK-3`. `spec.py refs` counts as a citation only an ID whose prefix some spec file declares, so `UTF-8` or `SHA-256` in a test is never read as one.
+
+## Change files
+
+One change per issue, in `changes/<issue>-<slug>.md`, such as `changes/42-hosts-see-blocks.md`:
+
+```markdown
+# Hosts see who's blocked at their events
+
+Issue: #42
+
+<summary: what changes and why, in a few sentences. Not merged into the spec.>
+
+## Added
+### <PREFIX>-<N>: <statement>
+<!-- spec-after: <ID> -->           optional: where it goes; else the end of its file
+<body>
+
+## Modified
+### <ID>: <the rule's whole new statement>
+<!-- spec-base: <hash> -->
+<the rule's whole new body>
+
+## Removed
+### <ID>
+<!-- spec-base: <hash> -->
+Reason: <one line: why the rule goes>
+```
+
+- **`Issue:`** is required, on its own line straight after the title: `#N`, or a full issue URL for an issue in another repo.
+- **Each section is optional, but a change has at least one rule.** A rule ID appears in only one section of a change. Rule text in Added and Modified follows the same rules as the spec, banned phrases included. The summary and `Reason:` lines don't: they explain the change and are never merged.
+- **Added** rules carry their new ID. The prefix picks the file. With `<!-- spec-after: BLK-3 -->` the rule goes straight after that rule, which must be in the same file and not removed by this change; without it, at the end of the file. Pick the next ID never used. If another change takes it first, the merge refuses and names the next free one.
+- **Modified** rules are written out whole, heading and body, as they will read once merged. The ID can't change. A change to the statement alone is still the whole rule.
+- **Removed** rules give the ID and a one-line `Reason:`. The reason stays in the archived change; a reason worth keeping longer goes in a decision record.
+- **`spec-base`** is a short hash of the rule as it stood when the change was written. `spec.py stamp <change>` writes it on every Modified and Removed rule. The merge checks it, so a change can't silently overwrite a rule that another merged change has changed since. Run `stamp` again only after reconciling the two.
+- **A new spec file** comes from a `## New files` section, before `## Added`, with one line per file: `- visibility.md: Visibility (VIS)`. The merge creates each file with its title line before adding the rules.
+- `spec.py diff <change>` prints each Modified and Removed rule's current text beside the change, for review.
+
+## Merging
+
+`spec.py merge <change>` in the PR that ships the code:
+1. Reads every spec file and every archived change, and checks the whole change against them before it writes anything: each Modified and Removed rule exists and its `spec-base` matches, each Added ID is unused and never used, each `spec-after` rule exists, no rule touches a generated block, and the result passes lint.
+2. If any check fails, it writes nothing, prints every failure (not only the first) and exits 1.
+3. Otherwise it applies the change in one order: new files, removals, modifications, then additions; writes the spec files; and moves the change to `changes/archive/<YYYY-MM-DD>-<issue>-<slug>.md`, dated in UTC.
+
+What a refusal looks like:
+
+```
+changes/42-hosts-see-blocks.md: nothing merged
+  BLK-4 (Added): BLK-4 is in use (spec/blocks.md:14). The next free ID is BLK-6.
+  BLK-2 (Removed): no rule BLK-2 in spec/. It was removed by changes/archive/2026-11-30-37-profile-privacy.md.
+  BLK-3 (Modified): BLK-3 changed after this change was stamped (base 9c1e04ab, now 77aa0b12). Reconcile, then run spec.py stamp.
+```
+
+## A worked example
+
+Issue #42 adds a rule, modifies one and removes one. Before, `spec/blocks.md`:
+
+```markdown
+# Blocks (BLK)
+
+## Visibility
+
+### BLK-1: A member can block another member.
+Blocking takes effect at once and needs no approval from the blocked member.
+
+### BLK-2: A blocked member doesn't see the blocker's profile.
+
+### BLK-3: A block does not hide attendance.
+Both members still see each other in an event's attendee list.
+```
+
+The change, `changes/42-hosts-see-blocks.md`:
+
+```markdown
+# Hosts see who's blocked at their events
+
+Issue: #42
+
+Hosts need to seat members who've blocked each other apart, so the host's attendee list marks those pairs. Profiles stop being hidden: a block now covers messages only.
+
+## Added
+### BLK-4: A host sees which attendees of their event have blocked each other.
+<!-- spec-after: BLK-3 -->
+The attendee list marks each such pair. Neither member sees the mark.
+
+## Modified
+### BLK-3: A block does not hide attendance from either member.
+<!-- spec-base: 9c1e04ab -->
+Both members still see each other in an event's attendee list. Only the host sees the mark BLK-4 describes.
+
+## Removed
+### BLK-2
+<!-- spec-base: 51d7f2e0 -->
+Reason: a block covers messages only, so profiles stay visible.
+```
+
+After `spec.py merge changes/42-hosts-see-blocks.md`, `spec/blocks.md`:
+
+```markdown
+# Blocks (BLK)
+
+## Visibility
+
+### BLK-1: A member can block another member.
+Blocking takes effect at once and needs no approval from the blocked member.
+
+### BLK-3: A block does not hide attendance from either member.
+Both members still see each other in an event's attendee list. Only the host sees the mark BLK-4 describes.
+
+### BLK-4: A host sees which attendees of their event have blocked each other.
+The attendee list marks each such pair. Neither member sees the mark.
+```
+
+The change is now `changes/archive/2026-12-07-42-hosts-see-blocks.md`. BLK-2 is never used again.
