@@ -344,6 +344,12 @@ class Refs(Repo):
         self.write(".spec.json", '{"spec": "spec", "changes": "changes"}')
         self.expect(2, "refs", has=["nothing to scan"])
 
+    def test_a_named_path_or_body_that_cant_be_read_fails(self):
+        self.expect(1, "refs", "tests/no-such.test.js", has=["tests/no-such.test.js: can't read"])
+        self.write("../real-body.txt", "BLK-1\n")
+        os.symlink(self.path("../real-body.txt"), self.path("../body.txt"))
+        self.expect(1, "refs", "--pr-body", "../body.txt", has=["PR body: can't read"])
+
     def test_symlinks_and_devices_are_skipped(self):
         os.symlink("/dev/zero", self.path("tests/zero.test.js"))
         os.symlink(self.path("../outside.txt"), self.path("tests/out.test.js"))
@@ -376,6 +382,12 @@ class Stamp(Repo):
         self.edit(C42, "Issue: #42\n", "")
         before = self.tree()
         self.expect(1, "stamp", C42, has=["goes on its own line after the title", "stamp: nothing written"])
+        self.assertEqual(before, self.tree())
+
+    def test_stamp_refuses_errors_that_mention_spec_base(self):
+        self.edit(C42, "## Removed", "## spec-base")
+        before = self.tree()
+        self.expect(1, "stamp", C42, has=["unknown section `## spec-base`", "stamp: nothing written"])
         self.assertEqual(before, self.tree())
 
     def test_stamp_never_writes_through_a_planted_link(self):
@@ -420,6 +432,27 @@ class Doc(unittest.TestCase):
         for block, path in zip(blocks, wanted):
             with open(path, encoding="utf-8") as f:
                 self.assertEqual(block, f.read(), path)
+
+
+def load_script():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("spec_script", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Globs(unittest.TestCase):
+    def test_glob_semantics(self):
+        G = load_script().Glob
+        cases = [("**/*.md", "a.md", True), ("**/*.md", "x/y/a.md", True), ("**/*.md", "a.mdx", False),
+                 ("docs/**", "docs/a/b.txt", True), ("docs/**", "docsx/a", False), ("*.ts", "a/b.ts", False),
+                 ("src/**/test.js", "src/test.js", True), ("src/**/test.js", "src/a/b/test.js", True),
+                 ("src/**/test.js", "src/atest.js", False), ("?.md", "a.md", True), ("?.md", "/.md", False),
+                 ("a***b", "a/x/b", True), ("**", "", True), ("*", "", True), (".spec.json", ".spec.json", True),
+                 ("a.b", "aXb", False)]
+        for pat, path, want in cases:
+            self.assertEqual(G(pat).match(path), want, (pat, path))
 
 
 class Merge(Repo):
@@ -533,6 +566,33 @@ class Merge(Repo):
         text = self.read("spec/blocks.md")
         order = [text.index(i) for i in ("### BLK-3", "### BLK-4", "### BLK-7", "### BLK-6")]
         self.assertEqual(order, sorted(order), text)
+
+    def test_a_rule_stays_straight_after_its_anchor(self):
+        self.edit(C42, "Neither member sees the mark.\n", "Neither member sees the mark.\n\n"
+                  "### BLK-6: A host can clear a mark.\n<!-- spec-after: BLK-4 -->\n\n"
+                  "### BLK-7: A host's mark names no reason.\n<!-- spec-after: BLK-3 -->\n")
+        self.expect(0, "merge", C42)
+        text = self.read("spec/blocks.md")
+        order = [text.index(i) for i in ("### BLK-3", "### BLK-4", "### BLK-6", "### BLK-7")]
+        self.assertEqual(order, sorted(order), text)
+
+    def test_merge_and_stamp_keep_file_modes(self):
+        os.chmod(self.path("spec/blocks.md"), 0o640)
+        os.chmod(self.path(C42), 0o604)
+        self.edit(C42, "<!-- spec-base: bd0e90e7 -->", "<!-- spec-base: 00000000 -->")
+        self.expect(0, "stamp", C42)
+        self.assertEqual(os.stat(self.path(C42)).st_mode & 0o777, 0o604)
+        self.edit(C42, "## Added\n", "## New files\n- seating.md: Seating (SEAT)\n\n## Added\n"
+                  "### SEAT-1: A host seats members apart.\n\n")
+        self.expect(0, "merge", "--date", "2026-12-07", C42)
+        self.assertEqual(os.stat(self.path("spec/blocks.md")).st_mode & 0o777, 0o640)
+        umask = os.umask(0)
+        os.umask(umask)
+        self.assertEqual(os.stat(self.path("spec/seating.md")).st_mode & 0o777, 0o666 & ~umask)
+
+    def test_new_files_differing_only_in_case(self):
+        self.edit(C42, "## Added\n", "## New files\n- Seat.md: Seat (SEAT)\n- seat.md: Seats (SEATS)\n\n## Added\n")
+        self.refused("seat.md is listed twice (names are compared without case)")
 
     def test_after_a_rule_added_later_in_the_change(self):
         self.edit(C42, "<!-- spec-after: BLK-3 -->", "<!-- spec-after: BLK-6 -->")
@@ -679,6 +739,56 @@ class Gate(Repo):
         self.git("commit", "-qm", "loosen")
         self.expect(1, "gate", "--base", "main", has=["  src/charge.js", "  .spec.json"])
 
+    def test_a_linked_config_cant_redirect_the_gate(self):
+        self.on_branch()
+        self.write("evil.json", '{"spec": "src", "changes": "changes"}')
+        os.remove(self.path(".spec.json"))
+        os.symlink("evil.json", self.path(".spec.json"))
+        self.write("src/app.py", "x\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "redirect")
+        self.expect(2, "gate", "--base", "main", has=[".spec.json is a symlink"])
+
+    def test_a_linked_folder_cant_hide_behavior(self):
+        self.write(".spec.json", '{"spec": "spec", "changes": "docs/changes"}')
+        os.makedirs(self.path("docs"))
+        shutil.move(self.path("changes"), self.path("docs/changes"))
+        self.write("src/app.py", "x\n")
+        self.on_branch()
+        shutil.rmtree(self.path("docs/changes"))
+        os.symlink("../src", self.path("docs/changes"))
+        self.write("src/app.py", "y\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "hide")
+        self.expect(1, "gate", "--base", "main", has=["  src/app.py", "  docs/changes"])
+
+    def test_any_link_the_pr_adds_is_behavior(self):
+        self.on_branch()
+        os.symlink("blocks.md", self.path("spec/b2.md"))
+        self.git("add", "-A")
+        self.git("commit", "-qm", "link")
+        self.expect(1, "gate", "--base", "main", has=["  spec/b2.md"])
+
+    def test_base_without_a_config(self):
+        os.remove(self.path(".spec.json"))
+        self.on_branch()
+        self.write(".spec.json", '{"spec": "spec", "changes": "changes"}')
+        self.write("src/a.ts", "x\n")
+        self.edit("spec/blocks.md", "takes effect at once", "takes effect at once, for both members")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "adopt")
+        self.expect(2, "gate", "--base", "main", has=["main has no .spec.json", "--new-config"])
+        self.expect(0, "gate", "--base", "main", "--new-config", has=["using this branch's (--new-config)",
+                                                                    "the spec changed with them"])
+
+    def test_base_that_isnt_a_commit(self):
+        self.on_branch()
+        self.expect(2, "gate", "--base", "no-such-branch", has=["no-such-branch isn't a commit here"])
+
+    def test_only_a_spec_md_counts_as_the_spec(self):
+        self.gate(1, ["src/a.ts", "spec/notes.txt"])
+        self.gate(0, ["src/a.ts", "spec/blocks.md"])
+
     def test_config_edit_alone_needs_the_spec_or_the_label(self):
         self.write(".spec.json", '{"spec": "spec", "changes": "changes", "not_behavior": ["**/*.json", "**/*.md"]}')
         self.gate(0, ["package.json"])
@@ -690,8 +800,11 @@ class Gate(Repo):
         start = time.time()
         self.gate(1, ["src/a.ts"], "--labels", "no-spec-impact", "--pr-body", "../body.txt")
         self.assertLess(time.time() - start, 5)
-        self.write(".spec.json", '{"spec": "spec", "changes": "changes", "not_behavior": ["' + "**a" * 10 + '!"]}')
-        self.gate(2, ["src/a.ts"], has=["more than 8 wildcards"])
+        self.write(".spec.json", '{"spec": "spec", "changes": "changes", "not_behavior": ["' + "*a" * 12 + 'b", "'
+                   + "**a" * 12 + '!"]}')
+        start = time.time()
+        self.gate(1, ["a" * 3000 + ".ts", "a/" * 1500 + "x.ts"])
+        self.assertLess(time.time() - start, 10)
 
 
 class Config(Repo):

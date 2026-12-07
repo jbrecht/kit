@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -43,7 +44,6 @@ NEW_FILE_RE = re.compile(r"^- ([A-Za-z0-9_][A-Za-z0-9_./-]*\.md): (\S.*?) \((" +
 REASON_RE = re.compile(r"^Reason: \S")
 HEX8_RE = re.compile(r"^[0-9a-f]{8}$")
 NO_IMPACT_RE = re.compile(r"^[ \t]*No spec impact:[ \t]*(\S.*)$", re.IGNORECASE | re.MULTILINE)
-MAX_WILDCARDS = 8
 MAX_READ = 5 * 1024 * 1024
 SECTIONS = ("New files", "Added", "Modified", "Removed")
 BANNED = ["previously", "formerly", "used to", "no longer", "for now", "for the time being",
@@ -63,7 +63,10 @@ def die(msg):
 # ---------------------------------------------------------------- config
 
 class Config:
-    def __init__(self, path, text=None):
+    def __init__(self, path, text=None, resolve=True):
+        """resolve=False keeps folders as plain paths, never followed through links on disk:
+        the gate judges a PR whose links it mustn't trust."""
+        self.resolve = resolve
         try:
             if text is None:
                 with open(path, encoding="utf-8") as f:
@@ -105,19 +108,21 @@ class Config:
                 raise ConfigError("%s: %r can't be the repo's top" % (path, key))
         if under(self.spec, self.archive) or under(self.changes, self.archive) or under(self.archive, self.spec):
             raise ConfigError("%s: archive must be a folder of its own, outside spec" % path)
-        self.path = os.path.realpath(os.path.abspath(path))
+        self.path = (os.path.realpath(os.path.abspath(path)) if resolve
+                     else os.path.join(self.base, os.path.basename(path)))
         self.open_questions = s("open_questions", "open-questions.md")
         self.banned = BANNED + lst("banned", [])
         self.label = s("label", "no-spec-impact")
-        self.not_behavior = [glob_re(g) for g in lst("not_behavior", ["**/*.md", "docs/**"])]
-        self.cite = [glob_re(g) for g in lst("cite", [])]
+        self.not_behavior = [Glob(g) for g in lst("not_behavior", ["**/*.md", "docs/**"])]
+        self.cite = [Glob(g) for g in lst("cite", [])]
         self.banned_re = [(p, re.compile(r"(?<!\w)" + re.escape(p).replace(r"\ ", r"\s+") + r"(?!\w)", re.I))
                           for p in self.banned]
 
     def inside(self, rel, key):
         if os.path.isabs(rel) or ".." in rel.replace("\\", "/").split("/"):
             raise ConfigError("%r must be a path inside the repo, relative to the config: %s" % (key, rel))
-        p = os.path.realpath(os.path.join(self.base, rel))
+        p = os.path.join(self.base, rel)
+        p = os.path.realpath(p) if self.resolve else os.path.normpath(p)
         if not under(p, self.base):
             raise ConfigError("%r leads outside the repo: %s" % (key, rel))
         return p
@@ -130,26 +135,56 @@ def under(p, d):
     return p == d or p.startswith(d.rstrip(os.sep) + os.sep)
 
 
-def glob_re(pat):
-    while "***" in pat:
-        pat = pat.replace("***", "**")
-    while "**/**" in pat:
-        pat = pat.replace("**/**", "**")
-    if pat.count("*") + pat.count("?") > MAX_WILDCARDS:
-        raise ConfigError("glob %r has more than %d wildcards" % (pat, MAX_WILDCARDS))
-    out, i = "", 0
-    while i < len(pat):
-        if pat.startswith("**/", i):
-            out, i = out + "(?:.*/)?", i + 3
-        elif pat.startswith("**", i):
-            out, i = out + ".*", i + 2
-        elif pat[i] == "*":
-            out, i = out + "[^/]*", i + 1
-        elif pat[i] == "?":
-            out, i = out + "[^/]", i + 1
-        else:
-            out, i = out + re.escape(pat[i]), i + 1
-    return re.compile("^" + out + "$")
+class Glob:
+    """A path glob: `*` and `?` stay within a folder, `**` crosses folders, `**/` is any run of folders.
+    Matching walks the pattern once over the path, so its time is their lengths multiplied."""
+
+    def __init__(self, pat):
+        self.pat, self.tokens, i = pat, [], 0
+        while i < len(pat):
+            for t in ("**/", "**", "*", "?"):
+                if pat.startswith(t, i):
+                    break
+            else:
+                t = pat[i]
+                self.tokens.append(("lit", t))
+                i += 1
+                continue
+            if t == "**" and self.tokens and self.tokens[-1][0] in ("**", "**/"):
+                i += 2
+                continue
+            self.tokens.append((t, None))
+            i += len(t)
+
+    def match(self, s):
+        n = len(s)
+        reach = [False] * (n + 1)
+        reach[0] = True
+        for kind, c in self.tokens:
+            nxt = [False] * (n + 1)
+            if kind == "lit":
+                for j in range(n):
+                    if reach[j] and s[j] == c:
+                        nxt[j + 1] = True
+            elif kind == "?":
+                for j in range(n):
+                    if reach[j] and s[j] != "/":
+                        nxt[j + 1] = True
+            elif kind == "*":
+                for j in range(n + 1):
+                    nxt[j] = reach[j] or (j > 0 and nxt[j - 1] and s[j - 1] != "/")
+            elif kind == "**":
+                for j in range(n + 1):
+                    nxt[j] = reach[j] or (j > 0 and nxt[j - 1])
+            else:   # "**/": nothing, or anything that ends in a slash
+                seen = False
+                for j in range(n + 1):
+                    nxt[j] = reach[j] or (seen and s[j - 1] == "/")
+                    seen = seen or reach[j]
+            reach = nxt
+            if not any(reach):
+                return False
+        return reach[n]
 
 
 def read_text(path):
@@ -423,10 +458,11 @@ class Change:
         self.new_files = []   # (name, title, prefix, line index)
         self.entries = []
         self.errors = []
+        self.base_errors = 0   # how many of errors are about spec-base alone, which stamp fixes
         self.parse(cfg)
 
-    def err(self, i, msg):
-        self.errors.append((i + 1, msg))
+    def err(self, i, msg, base=False):
+        self.errors.append((i + 1, msg, base))
 
     def parse(self, cfg):
         kinds, open_fence, open_gen = classify(self.lines)
@@ -549,9 +585,9 @@ class Change:
                 if e.after is not None:
                     self.err(e.at, "%s: only an Added rule has spec-after" % e.id)
                 if e.base is None:
-                    self.err(e.at, "%s: no spec-base; run spec.py stamp" % e.id)
+                    self.err(e.at, "%s: no spec-base; run spec.py stamp" % e.id, base=True)
                 elif not HEX8_RE.match(e.base):
-                    self.err(e.at, "%s: spec-base is 8 hex digits, not %r" % (e.id, e.base))
+                    self.err(e.at, "%s: spec-base is 8 hex digits, not %r" % (e.id, e.base), base=True)
             if e.section == "Removed" and e.reason is None:
                 self.err(e.at, "%s: a Removed rule needs a `Reason:` line" % e.id)
             if e.section != "Removed" and e.prefix != OQ:
@@ -562,9 +598,9 @@ class Change:
         for name, _, prefix, i in self.new_files:
             if ".." in name.split("/") or name.startswith("/"):
                 self.err(i, "%s: a new file's name stays inside the spec folder" % name)
-            if name in names:
-                self.err(i, "%s is listed twice" % name)
-            names.add(name)
+            if name.lower() in names:
+                self.err(i, "%s is listed twice (names are compared without case)" % name)
+            names.add(name.lower())
             if prefix == OQ:
                 self.err(i, "%s: OQ is the open questions file's prefix" % name)
 
@@ -614,7 +650,7 @@ def cmd_lint(cfg, args):
         except (OSError, UnicodeDecodeError) as e:
             problems.append((cfg.rel(p), 0, "can't read: %s" % e))
             continue
-        problems += [(ch.rel, ln, msg) for ln, msg in ch.errors]
+        problems += [(ch.rel, ln, msg) for ln, msg, _ in ch.errors]
     report(problems)
     nrules = sum(len(f.rules) for f in spec.files)
     print("lint: %d spec files, %d rules, %d changes in flight: %s" % (
@@ -659,12 +695,17 @@ def cmd_refs(cfg, args):
                 continue
             known |= {e.id for e in ch.entries if e.section == "Added"}
             prefixes |= {e.prefix for e in ch.entries} | {nf[2] for nf in ch.new_files}
+    named = set(a for a in args.paths if not os.path.isdir(a))
     targets = [(t, t) for t in scan_targets(cfg, args.paths)]
     if args.pr_body:
         targets.append((args.pr_body, "PR body"))
+        named.add(args.pr_body)
     bad, total, files = 0, 0, 0
     for path, label in targets:
-        if label != "PR body" and not os.path.isfile(path) or os.path.islink(path):
+        if os.path.islink(path) or not os.path.isfile(path):
+            if path in named:
+                print("%s: can't read: not a regular file" % label)
+                bad += 1
             continue
         try:
             with open(path, "rb") as f:
@@ -697,7 +738,7 @@ def find_rule(spec, rid):
 def cmd_stamp(cfg, args):
     ch = load_change(cfg, args.change)
     spec = Spec(cfg)
-    other = [(ch.rel, ln, msg) for ln, msg in ch.errors if "spec-base" not in msg]
+    other = [(ch.rel, ln, msg) for ln, msg, base in ch.errors if not base]
     if other:
         report(other)
         print("stamp: nothing written; fix the change first")
@@ -784,6 +825,13 @@ def write_temp(path, text):
         raise OSError("%s is a symlink; spec.py doesn't write through links" % path)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".spec-", suffix=".tmp")
     try:
+        if os.path.exists(path):
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
     except BaseException:
@@ -804,7 +852,7 @@ def cmd_merge(cfg, args):
     if spec.problems:
         fails += ["the spec doesn't lint clean before the merge:"]
         fails += ["  %s:%d: %s" % (rel, ln, msg) if ln else "  %s: %s" % (rel, msg) for rel, ln, msg in spec.problems]
-    fails += ["line %d: %s" % (ln, msg) for ln, msg in ch.errors]
+    fails += ["line %d: %s" % (ln, msg) for ln, msg, _ in ch.errors]
     date = args.date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     try:
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
@@ -822,6 +870,7 @@ def cmd_merge(cfg, args):
     chunks = {f.path: chunks_of(f) for f in spec.files}
     file_of = {p: f.path for p, f in spec.by_prefix.items()}
     created = []
+    new_names = [n[0] for n in ch.new_files]
     for name, title, prefix, _ in ch.new_files:
         target = os.path.realpath(os.path.join(cfg.spec, name))
         if not under(target, cfg.spec):
@@ -830,9 +879,9 @@ def cmd_merge(cfg, args):
             fails.append("%s (New files): %s already exists" % (name, cfg.rel(os.path.join(cfg.spec, name))))
         elif prefix in file_of or prefix in spec.prefixes:
             fails.append("%s (New files): prefix %s is taken" % (name, prefix))
-        elif blocked_path(cfg.spec, name, [n[0] for n in ch.new_files]):
+        elif blocked_path(cfg.spec, name, new_names):
             fails.append("%s (New files): %s is a file, not a folder" % (
-                name, blocked_path(cfg.spec, name, [n[0] for n in ch.new_files])))
+                name, blocked_path(cfg.spec, name, new_names)))
         else:
             p = os.path.join(cfg.spec, name)
             chunks[p] = [Chunk(["# %s (%s)" % (title, prefix), ""])]
@@ -868,7 +917,12 @@ def cmd_merge(cfg, args):
         chunks[p] = [c for c in chunks[p] if c is not None]
 
     added_ids = [x.id for x in ch.entries if x.section == "Added"]
-    last_after = {}   # anchor -> the rule this change last put after it
+    last_child = {}   # rule -> the rule this change last put straight after it
+
+    def end_of(rid):
+        while rid in last_child:
+            rid = last_child[rid]
+        return rid
     for e in [x for x in ch.entries if x.section == "Added"]:
         p = file_of.get(e.prefix)
         if not p:
@@ -886,7 +940,7 @@ def cmd_merge(cfg, args):
         new = Chunk(list(e.content), e.id, 0)
         cs = chunks[p]
         if e.after:
-            ap, k = locate(last_after.get(e.after, e.after))
+            ap, k = locate(end_of(e.after))
             if e.after in added_ids and added_ids.index(e.after) > added_ids.index(e.id):
                 fails.append("%s (Added): spec-after %s, which comes later in this change; "
                              "name a rule in the spec or one added above it" % (e.id, e.after))
@@ -903,7 +957,7 @@ def cmd_merge(cfg, args):
             new.trailing = cs[k].trailing
             cs[k].trailing = 1
             cs.insert(k + 1, new)
-            last_after[e.after] = e.id
+            last_child[e.after] = e.id
         else:
             last = cs[-1]
             if last.rule_id:
@@ -957,7 +1011,7 @@ def blocked_path(spec_dir, name, new_names):
     for i in range(1, len(parts) + 1):
         sub = "/".join(parts[:i])
         p = os.path.join(spec_dir, sub)
-        if sub in new_names or (os.path.lexists(p) and not os.path.isdir(p)) or os.path.islink(p):
+        if sub.lower() in [n.lower() for n in new_names] or (os.path.lexists(p) and not os.path.isdir(p)) or os.path.islink(p):
             return sub
     return None
 
@@ -986,29 +1040,50 @@ def refuse(ch, fails):
 
 
 def cmd_gate(cfg, args):
+    links = set()
     if args.base:
         if args.base.startswith("-"):
             die("--base takes a ref, not %r" % args.base)
-        try:
-            out = subprocess.run(["git", "-C", cfg.base, "diff", "--name-only", "--no-renames", "-z",
-                                  "%s...HEAD" % args.base, "--"],
-                                 capture_output=True, check=True).stdout
-        except (OSError, subprocess.CalledProcessError) as e:
-            die("git diff against %s failed: %s" % (args.base, getattr(e, "stderr", b"").decode(errors="replace").strip() or e))
-        top = os.path.realpath(subprocess.run(["git", "-C", cfg.base, "rev-parse", "--show-toplevel"],
-                                              capture_output=True, text=True).stdout.strip())
-        files = [os.path.join(top, f) for f in out.decode("utf-8", "replace").split("\0") if f]
-        # The rules come from the base: a PR can't loosen the gate that judges it.
-        rel = os.path.relpath(cfg.path, top).replace(os.sep, "/")
-        shown = subprocess.run(["git", "-C", top, "cat-file", "blob", "%s:%s" % (args.base, rel)],
-                               capture_output=True)
-        if shown.returncode == 0:
+
+        def git(*a):
+            return subprocess.run(["git", "-C", cfg.base] + list(a), capture_output=True)
+
+        if git("rev-parse", "--verify", "--quiet", args.base + "^{commit}").returncode != 0:
+            die("%s isn't a commit here" % args.base)
+        out = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "%s...HEAD" % args.base, "--")
+        if out.returncode != 0:
+            die("git diff against %s failed: %s" % (args.base, out.stderr.decode(errors="replace").strip()))
+        top = os.path.realpath(git("rev-parse", "--show-toplevel").stdout.decode().strip())
+        fields = out.stdout.decode("utf-8", "replace").split("\0")
+        files = []
+        for meta, path in zip(fields[0::2], fields[1::2]):
+            p = os.path.join(top, path)
+            files.append(p)
+            if "120000" in meta.split()[:2] or meta.startswith(":120000"):
+                links.add(p)
+        # The rules come from the base: a PR can't loosen the gate that judges it, with an edit or a link.
+        config = os.path.join(cfg.base, os.path.basename(args.config))
+        if os.path.islink(os.path.abspath(args.config)):
+            die("%s is a symlink: the gate reads its config from %s, and a link could point it elsewhere"
+                % (args.config, args.base))
+        rel = os.path.relpath(config, top).replace(os.sep, "/")
+        if git("cat-file", "-e", "%s:%s" % (args.base, rel)).returncode == 0:
+            shown = git("cat-file", "blob", "%s:%s" % (args.base, rel))
             try:
-                cfg = Config(cfg.path, text=shown.stdout.decode("utf-8"))
+                if shown.returncode != 0:
+                    raise ConfigError(shown.stderr.decode(errors="replace").strip())
+                cfg = Config(config, text=shown.stdout.decode("utf-8"), resolve=False)
             except (ConfigError, UnicodeDecodeError) as e:
                 die("%s's %s: %s" % (args.base, rel, e))
+        elif args.new_config:
+            print("gate: %s has no %s; using this branch's (--new-config)" % (args.base, rel))
+            try:
+                cfg = Config(config, resolve=False)
+            except ConfigError as e:
+                die(str(e))
         else:
-            print("gate: %s has no %s; using this branch's" % (args.base, rel))
+            die("%s has no %s, so there are no rules to judge this PR by. If this PR adds the spec, "
+                "pass --new-config to use its own." % (args.base, rel))
     else:
         try:
             with open(args.files, encoding="utf-8") as f:
@@ -1025,13 +1100,14 @@ def cmd_gate(cfg, args):
             die("can't read %s: %s" % (args.pr_body, e))
     behavior, spec_touched = [], False
     for p in files:
-        a = os.path.abspath(p)
+        a = os.path.normpath(os.path.abspath(p))
         rel = os.path.relpath(a, cfg.base).replace(os.sep, "/")
-        if a == cfg.path:
+        if a == cfg.path or p in links:
             behavior.append(rel)
             continue
         if under(a, cfg.spec):
-            spec_touched = True
+            if a.endswith(".md"):
+                spec_touched = True
             continue
         if under(a, cfg.changes) or under(a, cfg.archive):
             continue
@@ -1082,6 +1158,8 @@ def main(argv=None):
     src.add_argument("--files", help="a file listing the changed paths, one per line")
     g.add_argument("--labels", help="the PR's labels, comma-separated")
     g.add_argument("--pr-body", help="a file holding the PR's description")
+    g.add_argument("--new-config", action="store_true",
+                   help="with --base: when the base has no config, use this branch's (the PR that adds the spec)")
     args = ap.parse_args(argv)
     if not args.cmd:
         ap.print_help()
