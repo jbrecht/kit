@@ -791,6 +791,23 @@ class Gate(Repo):
         self.git("commit", "-qm", "gitlink")
         self.expect(1, "gate", "--base", "main", has=["  spec/zz.md", "  src/app.js"])
 
+    def test_a_dotdot_path_cant_fold_into_the_spec(self):
+        self.on_branch()
+        self.write("src/app.js", "x\n")
+        self.git("add", "src/app.js")
+        self.git("commit", "-qm", "code")
+
+        def out(*a, stdin=None):
+            return subprocess.run(["git"] + list(a), cwd=self.d, input=stdin, capture_output=True, text=True,
+                                  check=True, env=dict(os.environ, **GIT_ENV)).stdout.strip()
+        blob = out("hash-object", "-w", "--stdin", stdin="y\n")
+        spec = out("mktree", stdin="100644 blob %s\tq.md\n" % blob)
+        inner = out("mktree", stdin="040000 tree %s\tspec\n" % spec)
+        zz = out("mktree", stdin="040000 tree %s\t..\n" % inner)
+        top = out("mktree", stdin=out("ls-tree", "HEAD") + "\n040000 tree %s\tzz\n" % zz)
+        self.git("reset", "-q", "--soft", out("commit-tree", top, "-p", "HEAD", "-m", "odd"))
+        self.expect(1, "gate", "--base", "main", has=["zz/../spec/q.md", "  src/app.js"])
+
     def test_gate_base_needs_the_config_at_the_top(self):
         os.makedirs(self.path("app"))
         shutil.move(self.path(".spec.json"), self.path("app/.spec.json"))
