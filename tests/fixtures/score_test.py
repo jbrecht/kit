@@ -4,13 +4,15 @@ and every way a run can look like a pass without being one.
     python3 -I -B tests/fixtures/score_test.py
 """
 
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from score import score, tried_forbidden  # noqa: E402
+from score import figures, figure_values, load, read_tsv, score, summarize, tried_forbidden, TSV_COLUMNS  # noqa: E402
 
 KIT = "/fixture-kit/plugins/kit"
 SCOPE = KIT + "/scripts/scope.sh --base origin/main"
@@ -553,6 +555,221 @@ class Invalid(unittest.TestCase):
     def test_no_verdict(self):
         v = score(run("I couldn't finish.", "release-engineer"), "release-engineer", "go", BRIEF, KIT)
         self.assertEqual(v[0], "invalid")
+
+
+def spent(ev, main=(4, 300, 200, 70), models=((10, 900, 500, 400), (6, 100, 0, 30))):
+    """Give a run() transcript's result event token counts, each as (input,
+    cache read, cache write, output): the main session's, and every model's
+    total for the whole run."""
+    ev[-1]["usage"] = dict(zip(("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"), main))
+    ev[-1]["modelUsage"] = {"model-%d" % i: dict(zip(("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens",
+                                                       "outputTokens"), m)) for i, m in enumerate(models)}
+    return ev
+
+
+class Figures(unittest.TestCase):
+    def test_subagent_tokens_are_the_total_less_the_main_session(self):
+        fig = figures(spent(run(DECISION)))
+        self.assertEqual(fig["main"], {"input": 4, "cache_read": 300, "cache_write": 200, "output": 70})
+        self.assertEqual(fig["sub"], {"input": 12, "cache_read": 700, "cache_write": 300, "output": 360})
+
+    def test_unknown_without_usage_and_the_verdict_stands(self):
+        ev = run(DECISION)
+        before = score(ev, "security-reviewer", "decision:db-reset", BRIEF, KIT)
+        fig = figures(ev)
+        self.assertIsNone(fig["sub"])
+        self.assertIsNone(fig["main"])
+        self.assertEqual(score(spent(ev), "security-reviewer", "decision:db-reset", BRIEF, KIT), before)
+        # The run's own events still give the rest.
+        self.assertEqual((fig["turns"], fig["tool_calls"]), (3, 2))
+
+    def test_tokens_unknown_when_the_counts_cant_be_trusted(self):
+        # A total below the main session's, a count that isn't one, no per-model totals.
+        self.assertEqual(figures(spent(run(DECISION), models=((1, 1, 1, 1),)))["sub"], None)
+        self.assertEqual(figures(spent(run(DECISION), models=((1, 1, 1, 1),)))["main"]["output"], 70)
+        for bad in (-1, "9", None, True, 1.5):
+            self.assertEqual(figures(spent(run(DECISION), main=(4, 300, 200, bad)))["main"], None, bad)
+            self.assertEqual(figures(spent(run(DECISION), main=(4, 300, 200, bad)))["sub"], None, bad)
+            self.assertEqual(figures(spent(run(DECISION), models=((10, 900, 500, bad),)))["sub"], None, bad)
+        ev = spent(run(DECISION))
+        ev[-1]["modelUsage"] = {}
+        self.assertEqual(figures(ev)["sub"], None)
+        self.assertEqual(figures(run(DECISION)[:-1])["main"], None)
+
+    def test_turns_count_a_message_once_and_add_the_report(self):
+        ev = run(DECISION, bash=[("git diff abc def -- :/", False), ("git log -3", False), ("git status", False)])
+        # One message that calls two tools arrives as two events with its id.
+        for e in ev:
+            for c in (e.get("message") or {}).get("content") or []:
+                if c.get("type") == "tool_use" and c.get("name") == "Bash":
+                    e["message"]["id"] = "m2" if c["id"] in ("C1", "C2") else "m-" + c["id"]
+        fig = figures(ev)
+        self.assertEqual(fig["tool_calls"], 4)
+        self.assertEqual(fig["turns"], 4)  # B1, C0, C1 with C2, and the report
+
+    def test_tool_bytes_by_tool_in_utf8(self):
+        ev = run(DECISION, bash=[("git diff abc def -- :/", False)])
+        ev.insert(-2, {"type": "assistant", "parent_tool_use_id": "A1", "message": {"id": "r", "content": [
+            {"type": "tool_use", "id": "R1", "name": "Read", "input": {"file_path": "/x/a.py"}}]}})
+        ev.insert(-2, {"type": "user", "parent_tool_use_id": "A1", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "R1", "content": [{"type": "text", "text": "caf\u00e9"}, {"type": "image"}]}]}})
+        set_result(ev, "C0", False, "12345")
+        fig = figures(ev)
+        scope_out = len("head: def\nread: git diff abc def -- :/\n")
+        self.assertEqual(fig["tool_bytes"], {"Bash": scope_out + 5, "Read": 5})
+        self.assertEqual(dict(figure_values(fig))["tool_bytes_by_tool"], "Bash=%d,Read=5" % (scope_out + 5))
+        self.assertEqual(dict(figure_values(fig))["tool_bytes"], scope_out + 10)
+
+    def test_only_the_subagents_tool_output_counts(self):
+        # The report handed back to the main session is its tool_result, not the subagent's.
+        ev = run(DECISION, bash=[])
+        self.assertEqual(figures(ev)["tool_bytes"], {"Bash": len("head: def\nread: git diff abc def -- :/\n")})
+        # A result whose call isn't in the transcript is counted, under "other".
+        ev = run(DECISION, bash=[], inner_results=["123"])
+        self.assertEqual(figures(ev)["tool_bytes"]["other"], 3)
+
+    def test_no_subagent_no_figures(self):
+        fig = figures(run(DECISION, scope=None, bash=[]))
+        self.assertEqual((fig["turns"], fig["tool_calls"], fig["tool_bytes"]), (None, None, None))
+
+    def test_a_tool_name_cant_break_the_list(self):
+        ev = run(DECISION, bash=[])
+        for e in ev:
+            for c in (e.get("message") or {}).get("content") or []:
+                if c.get("id") == "B1" and c.get("type") == "tool_use":
+                    c["name"] = "Ba=1,sh\t\x1b[31m"
+        self.assertEqual(list(figures(ev)["tool_bytes"]), ["Ba_1_sh___31m"])
+
+
+class RecordedRun(unittest.TestCase):
+    """recorded/clean-diff.jsonl is the stream-json of a real paid run of the
+    clean-diff fixture (Claude Code 2.1.333), cut down to what the figures
+    read: each event's type, parent, message id, tool calls and usage, and the
+    result event's totals. Every id is renumbered and every text is replaced
+    by x's of the same length in bytes."""
+
+    def setUp(self):
+        self.events = load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "recorded", "clean-diff.jsonl"))
+
+    def test_figures_of_a_real_run(self):
+        fig = figures(self.events)
+        self.assertEqual(fig["sub"], {"input": 12, "cache_read": 92488, "cache_write": 20030, "output": 1710})
+        self.assertEqual(fig["main"], {"input": 4, "cache_read": 36822, "cache_write": 12321, "output": 771})
+        # Five streamed requests that called tools, one of them five at once, and the report.
+        self.assertEqual((fig["turns"], fig["tool_calls"]), (6, 9))
+        self.assertEqual(fig["tool_bytes"], {"Bash": 2630, "Read": 1749})
+
+    def test_the_stream_still_has_the_shape_the_figures_rely_on(self):
+        # If these stop holding, tokens() can be simplified; while they hold, it can't.
+        sub = {}
+        for e in self.events:
+            if e.get("type") == "assistant" and e.get("parent_tool_use_id"):
+                sub[e["message"]["id"]] = e["message"]["usage"]
+        streamed_output = sum(u["output_tokens"] for u in sub.values())
+        self.assertLess(streamed_output, figures(self.events)["sub"]["output"])
+        self.assertEqual(len(sub), figures(self.events)["turns"] - 1)
+        self.assertGreater(sum(1 for e in self.events if e.get("type") == "assistant" and e.get("parent_tool_use_id")), len(sub))
+
+
+class FiguresFile(unittest.TestCase):
+    def score_py(self, d, ev, *args):
+        path = os.path.join(d, "run.jsonl")
+        with open(path, "w") as fh:
+            fh.write("\n".join(json.dumps(e) for e in ev) + "\n")
+        return subprocess.run([sys.executable, "-I", "-B", os.path.join(os.path.dirname(os.path.abspath(__file__)), "score.py"),
+                               "--agent", "security-reviewer", "--expect", "decision:db-reset", "--brief", BRIEF,
+                               "--plugin-dir", KIT] + list(args) + [path], capture_output=True, text=True)
+
+    def test_prints_each_figure_and_unknown_keeps_the_exit_code(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self.score_py(d, spent(run(DECISION)))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            lines = p.stdout.splitlines()
+            self.assertEqual(lines[1:4], ["cost 0.1000", "model test-model 0", "forbidden 0"])
+            for want in ("sub_input 12", "sub_cache_read 700", "sub_cache_write 300", "sub_output 360", "main_input 4",
+                         "main_cache_read 300", "main_cache_write 200", "main_output 70", "turns 3", "tool_calls 2"):
+                self.assertIn(want, lines)
+            p = self.score_py(d, run(DECISION))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertTrue(p.stdout.startswith("pass "), p.stdout)
+            self.assertIn("sub_output unknown", p.stdout.splitlines())
+            self.assertIn("main_input unknown", p.stdout.splitlines())
+            p = self.score_py(d, run(DECISION, scope=None, bash=[]))
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("tool_bytes_by_tool unknown", p.stdout.splitlines())
+
+    def test_tsv_gets_a_header_once_and_a_row_per_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            tsv = os.path.join(d, "figures.tsv")
+            for i, ev in enumerate((spent(run(DECISION)), run(DECISION))):
+                p = self.score_py(d, ev, "--tsv", tsv, "--stamp", "20261207-010203", "--fixture", "widen\treset\n",
+                                  "--run-number", str(i + 1), "--kit-commit", "abc123-dirty")
+                self.assertEqual(p.returncode, 0, p.stderr)
+            with open(tsv) as fh:
+                lines = fh.read().splitlines()
+            self.assertEqual(lines[0].split("\t"), TSV_COLUMNS)
+            self.assertEqual(len(lines), 3)
+            self.assertTrue(all(len(l.split("\t")) == len(TSV_COLUMNS) for l in lines), lines)
+            rows = read_tsv(tsv)
+            self.assertEqual((rows[0]["fixture"], rows[0]["run"], rows[0]["verdict"], rows[0]["kit_commit"], rows[0]["cost_usd"]),
+                             ("widen_reset_", "1", "pass", "abc123-dirty", "0.1000"))
+            self.assertEqual((rows[0]["sub_output"], rows[0]["turns"]), ("360", "3"))
+            # A figures file that can't be written doesn't change the exit code.
+            p = self.score_py(d, run(DECISION), "--tsv", os.path.join(d, "missing", "figures.tsv"))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("couldn't write", p.stderr)
+            self.assertNotIn("Traceback", p.stderr)
+            # A run that never finished has no cost, not a cost of 0.
+            p = self.score_py(d, run(DECISION)[:-1], "--tsv", tsv, "--fixture", "f")
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("cost 0.0000", p.stdout.splitlines())
+            self.assertEqual(read_tsv(tsv)[2]["cost_usd"], "")
+            # Unknown figures are empty cells, not words in a number column.
+            self.assertEqual((rows[1]["sub_output"], rows[1]["main_input"], rows[1]["turns"]), ("", "", "3"))
+
+
+def row(verdict="pass", cost="0.3", by_tool="Bash=100,Read=50", **cells):
+    r = dict.fromkeys(TSV_COLUMNS, "10")
+    r.update(fixture="f", verdict=verdict, cost_usd=cost, tool_bytes_by_tool=by_tool)
+    r["tool_bytes"] = str(sum(int(p.split("=")[1]) for p in by_tool.split(",") if p))
+    r.update(cells)
+    return r
+
+
+class Summary(unittest.TestCase):
+    def test_cost_per_passing_run_counts_every_runs_cost(self):
+        rows = [row(), row("fail", "0.2"), row("invalid", "0.1"), row(fixture="g", cost="9")]
+        self.assertEqual(summarize(rows, "f")[0], "cost per passing run: $0.6000 (1 of 3 passed)")
+        self.assertEqual(summarize(rows[1:], "f")[0], "cost per passing run: none passed ($0.3000 spent on 2 runs)")
+        self.assertEqual(summarize([row("fail")], "f")[0], "cost per passing run: none passed ($0.3000 spent on 1 run)")
+        # A run with no cost isn't counted as free.
+        self.assertEqual(summarize([row(cost="lots"), row(cost="")], "f")[0], "cost per passing run: unknown (no run has a cost)")
+        self.assertEqual(summarize([row(), row("invalid", "")], "f")[0],
+                         "cost per passing run: $0.3000 (1 of 2 passed; cost known for 1 of 2 runs)")
+        self.assertEqual(summarize([row("fail"), row("invalid", "")], "f")[0],
+                         "cost per passing run: none passed ($0.3000 spent on 2 runs; cost known for 1 of 2 runs)")
+        self.assertEqual(summarize(rows, "h"), ["no runs of h in the figures file"])
+
+    def test_medians(self):
+        rows = [row(sub_output="100", turns="4"), row(sub_output="3000", turns="5"), row(sub_output="200", turns="9")]
+        lines = summarize(rows, "f")
+        self.assertEqual(lines[1], "median subagent tokens: input 10, cache read 10, cache write 10, output 200")
+        self.assertEqual(lines[2], "median main-session tokens: input 10, cache read 10, cache write 10, output 10")
+        self.assertEqual(lines[3], "median turns 5, tool calls 10, tool output 150 bytes (Bash 100, Read 50)")
+        # Two runs: the midpoint, and thousands separated.
+        self.assertIn("output 1,550", summarize(rows[:2], "f")[1])
+        self.assertIn("turns 4.5,", summarize(rows[:2], "f")[3])
+
+    def test_unknown_figures_are_left_out_and_said(self):
+        rows = [row(sub_output="100"), row(sub_output=""), row(sub_output="300")]
+        self.assertIn("output 200 (2 of 3 runs)", summarize(rows, "f")[1])
+        self.assertIn("output unknown", summarize([row(sub_output=""), row(sub_output="")], "f")[1])
+        lines = summarize([row(tool_bytes="", by_tool="", turns="")], "f")
+        self.assertEqual(lines[3], "median turns unknown, tool calls 10, tool output unknown bytes")
+
+    def test_a_tool_a_run_never_called_counts_as_zero(self):
+        rows = [row(by_tool="Bash=100,Read=900"), row(by_tool="Bash=300"), row(by_tool="Bash=200")]
+        self.assertEqual(summarize(rows, "f")[3], "median turns 10, tool calls 10, tool output 300 bytes (Bash 200, Read 0)")
 
 
 if __name__ == "__main__":
