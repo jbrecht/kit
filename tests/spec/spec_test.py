@@ -218,8 +218,7 @@ class LintChange(Repo):
         self.expect(0, "lint")
 
     def test_summary_may_mention_history(self):
-        # The fixture's summary says "Previously a block hid profiles." and lint passes.
-        self.assertIn("Previously", self.read(C42))
+        self.edit(C42, "covers messages only.", "covers messages only. Previously a block hid profiles.")
         self.expect(0, "lint")
 
     def test_banned_phrase_in_an_added_rule(self):
@@ -355,6 +354,21 @@ class Diff(Repo):
     def test_diff_flags_a_stale_base(self):
         self.edit("spec/blocks.md", "attendee list.", "attendee list, always.")
         self.expect(0, "diff", C42, has=["!!! BLK-3 changed after this change was stamped (base bd0e90e7"])
+
+
+class Doc(unittest.TestCase):
+    def test_worked_example_is_the_fixture(self):
+        """spec-format.md's worked example: before, the change and after are the fixture's files."""
+        with open(os.path.join(os.path.dirname(SCRIPT), "spec-format.md"), encoding="utf-8") as f:
+            doc = f.read()
+        example = doc[doc.index("## A worked example"):]
+        blocks = [b[:b.index("```\n")] for b in example.split("```markdown\n")[1:]][:3]
+        wanted = [os.path.join(FIXTURE, "spec", "blocks.md"), os.path.join(FIXTURE, C42),
+                  os.path.join(EXPECTED, "blocks-after-42.md")]
+        self.assertEqual(len(blocks), 3)
+        for block, path in zip(blocks, wanted):
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(block, f.read(), path)
 
 
 class Merge(Repo):
@@ -497,7 +511,7 @@ class Merge(Repo):
         self.expect(2, "merge", "42.md", has=["isn't a change: a change is a .md file directly in changes"])
         self.expect(2, "merge", "changes/archive/2026-11-30-37-profile-privacy.md", has=["isn't a change"])
 
-    def test_new_file_cant_escape_through_a_symlinked_folder(self):
+    def test_a_symlinked_folder_blocks_the_merge(self):
         outside = os.path.join(self.tmp, "outside")
         os.mkdir(outside)
         os.symlink(outside, self.path("spec/hosts"))

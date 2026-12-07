@@ -2,7 +2,7 @@
 
 Issue: #42
 
-Hosts need to seat members who've blocked each other apart, so the host's attendee list marks those pairs. Profiles stop being hidden: a block now covers messages only. Previously a block hid profiles.
+Hosts need to seat members who've blocked each other apart, so the host's attendee list marks those pairs. Profiles stop being hidden: a block now covers messages only.
 
 ## Added
 ### BLK-4: A host sees which attendees of their event have blocked each other.
