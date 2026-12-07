@@ -75,3 +75,20 @@ For a [just-for-you](#just-for-you) setup, use `--scope local` in these commands
 Start a session in the consuming repo with `claude --plugin-dir ~/dev/kit/plugins/kit`. For that session only, it replaces the installed kit with this working copy.
 
 That session runs whatever the working copy holds, as you: kit's hook each time a kit agent starts, `scope.sh` each time an agent scopes a diff, and a skill's scripts (`roadmap.sh`, `pdf-check`'s) when it runs them. Its agents and skills also follow the working copy's instructions. So don't review a kit PR you didn't write in a session whose `--plugin-dir` points at that PR's checkout: the PR's code would run as you, and the PR could rewrite the reviewers that judge it. Review it with the released kit (start the session without `--plugin-dir`), or with `--plugin-dir` pointed at a checkout of `main`, not the PR's.
+
+## Measuring what agents cost
+
+`tools/agent-costs.py`, run from a checkout of kit, reports what each agent cost in a repo's real sessions. It reads the transcripts Claude Code keeps under `~/.claude/projects` for the repo's main checkout and its worktrees:
+
+```bash
+python3 ~/dev/kit/tools/agent-costs.py --repo ~/dev/myrepo --since 2026-12-01 --until 2026-12-07
+```
+
+- **Per agent type** (`kit:code-reviewer`, `kit:release-engineer`, a repo's own agents, built-in ones), it prints the median and total of each figure: runs, cost, tokens (uncached input, cache read, cache write, output), turns, tool output by tool, and the size of the report the agent returned. The main sessions get a row of their own.
+- **For each `kit:do-issue` run**, it prints the cost by stage (plan, implement, review, gate), and the reviewer and gate runs and re-runs. The stages are read from the order of events in the transcript: implement starts at the first edit that isn't to a scratch file (under `/tmp` or `~/.claude`) or the first `git commit`, review at the first reviewer launched after that, gate at the first `kit:release-engineer`. The report says what that can't tell apart.
+- **Costs are estimates at API list price**, from a price table copied from rig, with its fetch date. A subscription isn't billed this way. Requests a transcript doesn't record, such as titles and classifiers, aren't counted.
+- **Nothing is counted as zero without saying so.** A transcript or line it can't read is listed under "Not counted". A cost that leaves out messages it couldn't read or price is marked `≥`, with the reasons beneath the table.
+- **Sessions are matched by working directory.** A session that ran in a worktree you've since removed is counted only if you add its path with `--also PATH`. The report says how many transcripts it left out.
+- **The defaults** are the checkout holding the working directory and the last seven days. `--json` prints the same figures as JSON.
+
+It reads only local files, writes nothing but its output and runs no other program. Its output holds numbers, agent and tool names, model ids, short session ids and the checkout paths it searched, never text from a transcript.

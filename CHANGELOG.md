@@ -9,6 +9,8 @@ Each release says what changed and which extension headings a repo may need to a
   - The agent reads in a fixed order: a first read of the copy as its reader meets it, before it opens the voice guide, the source or the skill's extension, written down before it reads again; then the copy against the guide; then every checkable claim, marked traced, stronger than its source, untraced or contradicted; then the slot (wrapping, truncation, titles and descriptions, alt text, link text). A line it would have written differently isn't a finding, and it offers at most one replacement line per finding. Its report: Reviewed, First read, Findings tagged Blocker / Should fix / Nit, Claims, Decisions for you, Outside this read.
   - `kit:review`'s routing table doesn't change: nothing routes a diff to copy-reader unless a repo's own table does.
 
+- `tools/agent-costs.py`, a new script in kit's repo that doesn't ship in the plugin, reports what each agent cost in a repo's real sessions, read from their local transcripts (#190): per agent type, the runs, tokens by kind, turns, tool output by tool, report size and estimated cost, each as a median and a total; and for each `kit:do-issue` run, the cost by stage and the reviewer runs and re-runs. README › Measuring what agents cost says how to run it.
+
 Extension headings: none must change. A repo can add `.claude/kit/skills/copywriter.md` with `## Readers`, `## Voice guide`, `## Where the copy lives`, `## Facts` and `## Showing copy`; `kit:copy-reader` reads those too, after its first read. A repo can add `.claude/kit/agents/copy-reader.md` with *Repo context*, *What to check*, *Defaults* and *Extra output*.
 
 ## v1.8.1

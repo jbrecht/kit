@@ -1,0 +1,28 @@
+name: Agent costs
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - tools/**
+      - tests/costs/**
+      - .github/workflows/costs.yml
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # On macOS, with the system's own Python (3.9), the one a Mac has without Homebrew.
+      - name: Run the agent-costs tests
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then PYTHON=/usr/bin/python3 bash tests/costs/run.sh; else bash tests/costs/run.sh; fi
