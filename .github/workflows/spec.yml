@@ -1,0 +1,29 @@
+name: Spec script
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - plugins/kit/scripts/spec.py
+      - plugins/kit/scripts/spec-format.md
+      - tests/spec/**
+      - .github/workflows/spec.yml
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      # On macOS, with the system's own Python (3.9), the one a Mac has without Homebrew.
+      - name: Run the spec.py tests
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then PYTHON=/usr/bin/python3 bash tests/spec/run.sh; else bash tests/spec/run.sh; fi

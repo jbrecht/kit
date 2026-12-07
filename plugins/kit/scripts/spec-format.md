@@ -1,0 +1,191 @@
+# The spec and change format
+
+A repo that keeps a living spec writes it in this format, so `spec.py` (beside this file) can lint it, check citations of it, and merge a change into it without anyone rewriting files. The repo's config, `.spec.json` (below), names its folders: the current spec, the changes in flight, and their archive. The examples below use `spec/`, `changes/` and `changes/archive/`.
+
+## Spec files
+
+```markdown
+# Blocks (BLK)
+
+## Visibility
+
+### BLK-1: A member can block another member.
+Blocking takes effect at once and needs no approval from the blocked member.
+
+### BLK-3: A block does not hide attendance.
+Both members still see each other in an event's attendee list.
+```
+
+- **The title line names the file's prefix**: `# <Title> (<PREFIX>)`, the file's first non-blank line. A prefix is 2 to 6 capital letters or digits, starting with a letter. Each file has one prefix, and no two files share one.
+- **Every level-3 heading is a rule**: `### <PREFIX>-<N>: <statement>`. The prefix is the file's own. `N` is a whole number from 1 with no leading zero. The statement is one normative sentence; a one-sentence rule has no body.
+- **A rule runs from its heading to the line before the next heading of level 1, 2 or 3**, the next generated block, or the end of the file. Lines inside a fenced code block are never headings. A rule's body may hold paragraphs, lists, code and `####` headings.
+- **Every `.md` file in the spec folder is a spec file.** Nothing sits outside a rule but the title, `##` section headings, blank lines and generated blocks. A sentence outside a rule is behavior with no ID, so lint refuses it. A symlink in the spec or archive folders, or directly in the changes folder, whatever its name, is refused too: `spec.py` never reads or writes through one.
+- **Every sentence is normative and in the present tense.** Lint refuses a spec that contains, in any case: `previously`, `formerly`, `used to`, `no longer`, `for now`, `for the time being`, `at the moment`, `TBD`, `TODO`, `we decided`. Lint checks each line on its own, so a phrase split across two lines gets past it. A repo may add phrases.
+- **IDs are never reused.** An ID that any archived change added or removed stays taken, even once its rule is gone. A test that still cites a removed rule then fails `spec.py refs` instead of quietly pointing at a new rule.
+- **Open questions live in one file**, the one `.spec.json`'s `open_questions` names (`open-questions.md` by default), in the same shape with the prefix `OQ`: `### OQ-4: Does a block hide a member's comments?`. It's exempt from the banned phrases. Nothing else in the spec says a point is undecided.
+
+### Generated blocks
+
+Facts the code already states, such as the database schema, are generated into the spec between two markers:
+
+```markdown
+<!-- spec-generated: npm run spec:schema -->
+…generated text…
+<!-- /spec-generated -->
+```
+
+The opening marker names the command that writes the block. Lint skips what's between the markers, and a change can't add, modify or remove anything in it. The repo's CI runs the command and fails when the block changes.
+
+### Citing a rule
+
+A test or a PR cites a rule by its bare ID: `BLK-3`. `spec.py refs` counts as a citation only an ID whose prefix some spec file declares, so `UTF-8` or `SHA-256` in a test is never read as one.
+
+## Change files
+
+One change per issue, in `changes/<issue>-<slug>.md`, such as `changes/42-hosts-see-blocks.md`:
+
+```markdown
+# Hosts see who's blocked at their events
+
+Issue: #42
+
+<summary: what changes and why, in a few sentences. Not merged into the spec.>
+
+## Added
+### <PREFIX>-<N>: <statement>
+<!-- spec-after: <ID> -->           optional: where it goes; else the end of its file
+<body>
+
+## Modified
+### <ID>: <the rule's whole new statement>
+<!-- spec-base: <hash> -->
+<the rule's whole new body>
+
+## Removed
+### <ID>
+<!-- spec-base: <hash> -->
+Reason: <one line: why the rule goes>
+```
+
+- **`Issue:`** is required, on its own line straight after the title: `#N`, or a full issue URL for an issue in another repo.
+- **Each section is optional, but a change has at least one rule.** A rule ID appears in only one section of a change. Rule text in Added and Modified follows the same rules as the spec, banned phrases included. The summary and `Reason:` lines don't: they explain the change and are never merged.
+- **Added** rules carry their new ID. The prefix picks the file. With `<!-- spec-after: BLK-3 -->` the rule goes straight after that rule, which must be in the same file, not removed by this change, and either in the spec or added above it in this change; without it, at the end of the file. Rules that name the same `spec-after` keep the change's order. Pick the next ID never used. If another change takes it first, the merge refuses and names the next free one.
+- **Modified** rules are written out whole, heading and body, as they will read once merged. The ID can't change. A change to the statement alone is still the whole rule.
+- **Removed** rules give the ID and a one-line `Reason:`. The reason stays in the archived change; a reason worth keeping longer goes in a decision record.
+- **`spec-base`** is a short hash of the rule as it stood when the change was written. `spec.py stamp <change>` writes it on every Modified and Removed rule. The merge checks it, so a change can't silently overwrite a rule that another merged change has changed since. Run `stamp` again only after reconciling the two.
+- **A new spec file** comes from a `## New files` section, before `## Added`, with one line per file: `- visibility.md: Visibility (VIS)`. The merge creates each file with its title line before adding the rules.
+- `spec.py diff <change>` prints each Modified and Removed rule's current text beside the change, for review.
+
+## Merging
+
+`spec.py merge <change>` in the PR that ships the code:
+1. Reads every spec file and every archived change, and checks the whole change against them before it writes anything: each Modified and Removed rule exists and its `spec-base` matches, each Added ID is unused and never used, each `spec-after` rule exists, no rule touches a generated block, and the result passes lint.
+2. If any check fails, it writes nothing and exits 1. When the change or the spec doesn't lint, it lists those problems and stops there; otherwise it lists every conflict, not only the first.
+3. Otherwise it applies the change in one order: new files, removals, modifications, then additions; writes every spec file it changed to a temp file beside it, then renames them all into place, leaving the others byte for byte (a file it changes is written with LF line endings); and moves the change to `changes/archive/<YYYY-MM-DD>-<issue>-<slug>.md`, dated in UTC.
+
+`spec.py merge --check <change>` runs the same checks and writes nothing.
+
+What a refusal looks like:
+
+```
+changes/42-hosts-see-blocks.md: nothing merged
+  BLK-5 (Removed): BLK-5, which was removed by changes/archive/2026-11-30-37-profile-privacy.md.
+  BLK-3 (Modified): BLK-3 changed after this change was stamped (base bd0e90e7, now 5a6f5b8d). Reconcile, then run spec.py stamp.
+  BLK-1 (Added): BLK-1 is in use (spec/blocks.md:5). The next free ID is BLK-6.
+```
+
+## A worked example
+
+Issue #42 adds a rule, modifies one and removes one. Before, `spec/blocks.md`:
+
+```markdown
+# Blocks (BLK)
+
+## Visibility
+
+### BLK-1: A member can block another member.
+Blocking takes effect at once and needs no approval from the blocked member.
+
+### BLK-2: A blocked member doesn't see the blocker's profile.
+
+### BLK-3: A block does not hide attendance.
+Both members still see each other in an event's attendee list.
+```
+
+The change, `changes/42-hosts-see-blocks.md`:
+
+```markdown
+# Hosts see who's blocked at their events
+
+Issue: #42
+
+Hosts need to seat members who've blocked each other apart, so the host's attendee list marks those pairs. Profiles stop being hidden: a block now covers messages only.
+
+## Added
+### BLK-4: A host sees which attendees of their event have blocked each other.
+<!-- spec-after: BLK-3 -->
+The attendee list marks each such pair. Neither member sees the mark.
+
+## Modified
+### BLK-3: A block does not hide attendance from either member.
+<!-- spec-base: bd0e90e7 -->
+Both members still see each other in an event's attendee list. Only the host sees the mark BLK-4 describes.
+
+## Removed
+### BLK-2
+<!-- spec-base: 060b345d -->
+Reason: a block covers messages only, so profiles stay visible.
+```
+
+After `spec.py merge changes/42-hosts-see-blocks.md`, `spec/blocks.md`:
+
+```markdown
+# Blocks (BLK)
+
+## Visibility
+
+### BLK-1: A member can block another member.
+Blocking takes effect at once and needs no approval from the blocked member.
+
+### BLK-3: A block does not hide attendance from either member.
+Both members still see each other in an event's attendee list. Only the host sees the mark BLK-4 describes.
+
+### BLK-4: A host sees which attendees of their event have blocked each other.
+The attendee list marks each such pair. Neither member sees the mark.
+```
+
+The change is now `changes/archive/2026-12-07-42-hosts-see-blocks.md`. BLK-2 is never used again.
+
+## The script
+
+`spec.py` runs with `python3 -I`, on Python 3.9 or later, with nothing outside the standard library. Keep the config at the repo's top and run `spec.py` from there, or pass `--config <file>`. Every path in the config is relative to the config file and must stay inside its folder, and none of `spec`, `changes` or `archive` may be that folder itself.
+
+```json
+{
+  "spec": "docs/spec",
+  "changes": "docs/changes",
+  "archive": "docs/changes/archive",
+  "open_questions": "open-questions.md",
+  "banned": ["going forward"],
+  "label": "no-spec-impact",
+  "not_behavior": ["**/*.md", "docs/**"],
+  "cite": ["tests/**", "src/**/*.test.ts"]
+}
+```
+
+`spec` and `changes` are required. The rest show their defaults, except `banned` (phrases added to the list above; default none) and `cite` (the files `refs` scans; default none). In a glob, `*` and `?` stay within a folder and `**` crosses folders. `refs` reads regular files only, up to 5 MB each, and fails on a path you name, or a PR body, that it can't read. `archive` defaults to `<changes>/archive`, and `open_questions` is a file name inside `spec`.
+
+```
+spec.py lint                     every spec file, and the format of every change in flight
+spec.py refs [--pending] [--pr-body FILE] [PATH...]
+                                 citations, in the cite files or the paths given, of rule IDs that don't
+                                 exist; --pending also accepts IDs a change in flight adds
+spec.py stamp CHANGE             writes spec-base on each Modified and Removed rule
+spec.py diff CHANGE              each rule the change touches, as it is now and as it will be
+spec.py merge [--check] [--date YYYY-MM-DD] CHANGE
+spec.py gate (--base REF [--new-config] | --files FILE) [--labels CSV] [--pr-body FILE]
+```
+
+- **`lint`** checks only the format of a change in flight, never whether it still merges: when one change merges, another's `spec-base` can go stale, and that mustn't fail every other PR. `merge --check` answers that for one change.
+- **`gate`** reads the files a PR changes (from `git diff <REF>...HEAD`, or a file listing them). It passes when none is behavior (everything outside the spec, changes and archive folders that `not_behavior` doesn't match), when a `.md` file in the spec folder changed too, or when the PR carries the `label` and its description has a line `No spec impact: <reason>`. A change file alone doesn't pass it: the spec changes in the PR that ships the code. With `--base`, the gate takes its config from the base and reads its folders as plain paths, never through links, so a PR can't loosen the gate that judges it: it needs the config at the repo's top and refuses one that is a link, and a change to the config file, or any link, submodule or path with a `.` or `..` part that the PR adds or changes, always counts as behavior. When the base has no config, it stops unless you pass `--new-config`, for the PR that adds the spec. With `--files`, it trusts the checkout's config, so CI uses `--base`.
+- **Exit status:** 0 pass, 1 a check failed or a merge was refused, 2 a usage or config error.

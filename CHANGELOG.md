@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## v1.10.0
+
+- `spec.py`, a new script in the plugin (`scripts/spec.py`), and its format, `scripts/spec-format.md`, for a repo that keeps a living spec (#197, part of #196): spec files whose rules each carry a stable ID (`### BLK-3: <statement>`), and change files that add, modify or remove rules by ID for one issue. `lint` fails on history words ("previously", "for now", "TBD", "we decided" and others), duplicate or reused IDs, malformed rules and text outside a rule; `refs` fails when a test or a PR cites a rule that doesn't exist; `stamp` and `diff` prepare a change for review; `merge` applies a change to the spec and archives it, or writes nothing and lists every conflict; `gate` fails a PR that changes behavior without touching the spec, unless it's labeled `no-spec-impact` with a reason; with `--base` it judges the PR by the base's config, so a PR can't loosen its own gate. A repo configures it in `.spec.json`. The skills that use it come in #198.
+
+Extension headings: none. A repo that keeps a spec adds `.spec.json` at its top (`scripts/spec-format.md` › The script).
+
 ## v1.9.0
 
 - `/kit:copywriter`, a new skill, writes and revises the words people read in a product with the person, to a voice guide the repo keeps, and `kit:copy-reader`, a new read-only agent, gives that copy a cold read.
