@@ -450,7 +450,8 @@ class Globs(unittest.TestCase):
                  ("src/**/test.js", "src/test.js", True), ("src/**/test.js", "src/a/b/test.js", True),
                  ("src/**/test.js", "src/atest.js", False), ("?.md", "a.md", True), ("?.md", "/.md", False),
                  ("a***b", "a/x/b", True), ("**", "", True), ("*", "", True), (".spec.json", ".spec.json", True),
-                 ("a.b", "aXb", False)]
+                 ("a.b", "aXb", False), ("**/**", "src/x.js", True), ("docs/**/**", "docs/a/b", True),
+                 ("**/**", "x", True)]
         for pat, path, want in cases:
             self.assertEqual(G(pat).match(path), want, (pat, path))
 
@@ -780,6 +781,22 @@ class Gate(Repo):
         self.expect(2, "gate", "--base", "main", has=["main has no .spec.json", "--new-config"])
         self.expect(0, "gate", "--base", "main", "--new-config", has=["using this branch's (--new-config)",
                                                                     "the spec changed with them"])
+
+    def test_a_submodule_named_like_a_spec_file_is_behavior(self):
+        self.on_branch()
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.d, capture_output=True, text=True).stdout.strip()
+        self.git("update-index", "--add", "--cacheinfo", "160000,%s,spec/zz.md" % head)
+        self.write("src/app.js", "x\n")
+        self.git("add", "src/app.js")
+        self.git("commit", "-qm", "gitlink")
+        self.expect(1, "gate", "--base", "main", has=["  spec/zz.md", "  src/app.js"])
+
+    def test_gate_base_needs_the_config_at_the_top(self):
+        os.makedirs(self.path("app"))
+        shutil.move(self.path(".spec.json"), self.path("app/.spec.json"))
+        self.write("app/.spec.json", '{"spec": "../spec", "changes": "../changes"}'.replace("../", ""))
+        self.on_branch()
+        self.expect(2, "--config", "app/.spec.json", "gate", "--base", "main", has=["needs the config at the repo's top"])
 
     def test_base_that_isnt_a_commit(self):
         self.on_branch()

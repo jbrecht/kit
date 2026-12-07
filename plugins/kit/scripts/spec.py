@@ -150,7 +150,7 @@ class Glob:
                 self.tokens.append(("lit", t))
                 i += 1
                 continue
-            if t == "**" and self.tokens and self.tokens[-1][0] in ("**", "**/"):
+            if t == "**" and self.tokens and self.tokens[-1][0] == "**":
                 i += 2
                 continue
             self.tokens.append((t, None))
@@ -1050,17 +1050,22 @@ def cmd_gate(cfg, args):
 
         if git("rev-parse", "--verify", "--quiet", args.base + "^{commit}").returncode != 0:
             die("%s isn't a commit here" % args.base)
-        out = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "%s...HEAD" % args.base, "--")
+        out = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "--no-relative",
+                  "%s...HEAD" % args.base, "--")
         if out.returncode != 0:
             die("git diff against %s failed: %s" % (args.base, out.stderr.decode(errors="replace").strip()))
         top = os.path.realpath(git("rev-parse", "--show-toplevel").stdout.decode().strip())
+        if top != cfg.base:
+            die("gate --base needs the config at the repo's top (%s), not in %s" % (top, cfg.base))
         fields = out.stdout.decode("utf-8", "replace").split("\0")
         files = []
         for meta, path in zip(fields[0::2], fields[1::2]):
-            p = os.path.join(top, path)
+            p = top + "/" + path   # as git names it: never normalized, so `..` can't fold into the spec
             files.append(p)
-            if "120000" in meta.split()[:2] or meta.startswith(":120000"):
-                links.add(p)
+            modes = meta.lstrip(":").split()[:2]
+            if any(m not in ("100644", "100755", "000000") for m in modes) or \
+                    any(part in ("", ".", "..") for part in path.split("/")):
+                links.add(p)   # a link, a submodule or an odd path: behavior, whatever its name
         # The rules come from the base: a PR can't loosen the gate that judges it, with an edit or a link.
         config = os.path.join(cfg.base, os.path.basename(args.config))
         if os.path.islink(os.path.abspath(args.config)):
@@ -1100,8 +1105,8 @@ def cmd_gate(cfg, args):
             die("can't read %s: %s" % (args.pr_body, e))
     behavior, spec_touched = [], False
     for p in files:
-        a = os.path.normpath(os.path.abspath(p))
-        rel = os.path.relpath(a, cfg.base).replace(os.sep, "/")
+        a = p if args.base else os.path.normpath(os.path.abspath(p))
+        rel = a[len(cfg.base) + 1:] if a.startswith(cfg.base + "/") else os.path.relpath(a, cfg.base).replace(os.sep, "/")
         if a == cfg.path or p in links:
             behavior.append(rel)
             continue
