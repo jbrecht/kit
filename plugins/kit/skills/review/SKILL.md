@@ -25,6 +25,7 @@ On which reviewers a change gets, the extension wins, except for step 1's rule o
 | what users see | designer |
 | authentication, access control, payments, untrusted input, secrets, or what a destructive operation may target | security-reviewer |
 | one user acting on, asserting about or exposing another | trust-safety-reviewer |
+| the words people read: a page's text, labels, buttons, errors, emails, a CLI's messages; not what engineers read (a contributors' README, `CLAUDE.md`, code comments) | copy-reader |
 
 "The routing table" below means the repo's, or this one without it. The same table picks the reviewers for a diff (step 1) and for a plan before code exists (`kit:do-issue` step 2).
 
