@@ -680,6 +680,8 @@ class Gate(Repo):
         self.expect(1, "gate", "--base", "main", has=["  src/charge.js", "  .spec.json"])
 
     def test_config_edit_alone_needs_the_spec_or_the_label(self):
+        self.write(".spec.json", '{"spec": "spec", "changes": "changes", "not_behavior": ["**/*.json", "**/*.md"]}')
+        self.gate(0, ["package.json"])
         self.gate(1, [".spec.json"], has=["  .spec.json"])
 
     def test_slow_body_and_globs(self):
