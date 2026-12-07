@@ -6,6 +6,8 @@ on:
     paths:
       - plugins/kit/scripts/spec.py
       - plugins/kit/scripts/spec-format.md
+      - plugins/kit/skills/spec-*/**
+      - plugins/kit/README.md
       - tests/spec/**
       - .github/workflows/spec.yml
 

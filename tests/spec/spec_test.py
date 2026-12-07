@@ -3,6 +3,7 @@ archived change and change #42 in flight) to a scratch folder, edits it, runs th
 checks its exit status, its output and the files it left."""
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -432,6 +433,68 @@ class Doc(unittest.TestCase):
         for block, path in zip(blocks, wanted):
             with open(path, encoding="utf-8") as f:
                 self.assertEqual(block, f.read(), path)
+
+
+SKILLS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "plugins", "kit", "skills")
+SPEC_SKILLS = ("spec-slice", "spec-change", "spec-merge", "spec-audit")
+
+
+class Skills(unittest.TestCase):
+    """The spec skills follow kit's conventions for a skill that runs a plugin script: the extension
+    include with `|| true`, the `## Spec` switch, and commands the permission check can judge
+    (no `$(…)` and no `$VAR` but ${CLAUDE_PLUGIN_ROOT}, which Claude Code expands)."""
+
+    def read(self, name):
+        with open(os.path.join(SKILLS, name, "SKILL.md"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_each_skill_has_its_include_and_name(self):
+        for name in SPEC_SKILLS:
+            text = self.read(name)
+            self.assertTrue(text.startswith("---\nname: %s\ndescription: " % name), name)
+            include = ('!`cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/kit/skills/%s.md" '
+                       '2>/dev/null || true`' % name)
+            self.assertEqual(text.count(include), 1, name)
+            self.assertIn("`## Spec` heading", text, name)
+
+    def test_commands_have_no_substitution_or_variables(self):
+        for name in SPEC_SKILLS:
+            lines = self.read(name).splitlines()
+            for n, line in enumerate(lines, 1):
+                if line.startswith('!`cat "$(git rev-parse'):
+                    continue
+                where = "%s:%d: %s" % (name, n, line)
+                self.assertNotIn("$(", line, where)
+                bare = line.replace("${CLAUDE_PLUGIN_ROOT}", "")
+                self.assertNotRegex(bare, r"\$\{?[A-Za-z_]", where)
+
+    def test_each_spec_py_command_names_the_plugin_script_and_config(self):
+        """A spec.py command runs the plugin's copy with -I and an explicit --config, so it works
+        from any directory and in a worktree, as one command per Bash call."""
+        calls = 0
+        for name in SPEC_SKILLS:
+            text = self.read(name)
+            for line in text.splitlines():
+                if "spec.py " in line and line.lstrip().startswith("python3"):
+                    calls += 1
+                    self.assertRegex(line.strip(), r"^python3 -I \$\{CLAUDE_PLUGIN_ROOT\}/scripts/spec\.py "
+                                     r"--config '<config>' (stamp|merge|lint)( '<changes>/<N>-<slug>\.md')?$", name)
+            # Every command, in a block or inline, quotes the paths it takes from the branch's files.
+            for m in re.finditer(r"scripts/spec\.py --config (\S+) (\w+)(?: (\S+?))?[`\n]", text):
+                self.assertEqual(m.group(1), "'<config>'", "%s: %s" % (name, m.group(0)))
+                if m.group(3):
+                    self.assertEqual(m.group(3), "'<changes>/<N>-<slug>.md'", "%s: %s" % (name, m.group(0)))
+            if "--config" in text:
+                self.assertIn("**Paths that go into a command.**", text, name)
+                self.assertIn("`<N>-<slug>.md` exactly", text, name)
+                self.assertIn("the `Config:` path ends in `.json`", text, name)
+        self.assertGreaterEqual(calls, 3)
+
+    def test_roster_lists_each_skill(self):
+        with open(os.path.join(os.path.dirname(SKILLS), "README.md"), encoding="utf-8") as f:
+            roster = f.read()
+        for name in SPEC_SKILLS:
+            self.assertIn("| `/kit:%s` |" % name, roster, name)
 
 
 def load_script():

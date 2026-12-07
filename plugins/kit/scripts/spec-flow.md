@@ -1,0 +1,222 @@
+# The living spec: target → change → current
+
+A repo built mostly by coding agents has one big risk: an agent acting on a rule that's no longer true, from an old decision in meeting notes, a PR thread or a code comment. A living spec answers it. The repo keeps one description of how the system behaves now, changes it in the same PR as the code, and treats nothing else as a source of behavior. This doc is for a repo adopting the flow: what moves where, which kit skill does each step, and how to set it up. The format of the files is in `spec-format.md`, beside this one; `spec.py` lints, merges and gates them.
+
+## Three layers
+
+A rule passes through three layers:
+
+1. **The target spec**: what the product aims to be, written up front. It's aspirational: nobody builds from it directly or reads it as true. It's used up over time: as a section is sliced into issues, that section leaves the target.
+2. **A change**: one issue's slice of the target, written as a delta against the current spec (rules added, modified, removed, by ID). It lives in the changes folder while the work is in flight, and it's what the person reviews before code is built.
+3. **The current spec**: the as-built truth. A change merges into it only in the PR that ships its code, and is then archived. An issue closed for any other reason (won't fix, duplicate) leaves the spec untouched.
+
+Beside them:
+- **Decision records** hold the why. They're background, never a source of behavior.
+- **The guideline** the repo cites for all this, such as umami-app's G19, "The spec says what is true now." Each repo states its own; kit's skills cite it by the name the repo gives it.
+
+## The flow
+
+| Step | Who | What happens |
+|---|---|---|
+| Slice | `/kit:spec-slice <section>` | Proposes issues for one section of the target, each with its change file's text, and the section's deletion; stops for approval. Then files the issues, writes their change files and deletes the section, on a branch. That PR changes no behavior and says `Part of #…`. |
+| Write a change | `/kit:spec-change <N>` | Writes or revises one issue's change file, with IDs no other change holds, and stamps it. Also for an issue that didn't come from a slice, and for a change whose scope shifts during the work, before code relies on the new version. |
+| Plan and build | `/kit:do-issue <N>` | Plans and builds from the current spec plus the issue's own change, never from the target, notes or decision records. (#199 adds this to `kit:do-issue` and the agents.) |
+| Merge | `kit:spec-merge`, in `kit:do-issue`'s main thread before the ship gate | Merges the change into the spec and archives it, fixing what the merge refuses in the change, never in the spec by hand. |
+| Gate | The repo's CI (below) | Fails a PR that changes behavior unless it changes the spec, or carries the `no-spec-impact` label and a `No spec impact: <reason>` line. Lints the spec and the changes in flight, and checks that what tests and the PR cite exists. |
+| Ship | The PR merges | Code, spec and the archived change land together. `Fixes #N` closes the issue. |
+| Drop | A PR of its own | An issue closed without shipping: delete its change file. Nothing archived it, so its IDs are free again. |
+| Audit | `/kit:spec-audit [file or prefix]`, on demand | Checks each rule against the code and proposes one issue per disagreement. It fixes nothing. Scheduling it, as a scheduled cloud task for instance, is the repo's business. |
+
+**Two changes that pick the same ID.** `spec.py` checks an added ID against the spec and the archive, not against other changes in flight. The skills that pick IDs read every change in flight, but two branches can still each add BLK-6, and git sees no conflict. The second to merge is refused by `spec-merge` once its branch has the first's merge, and by CI's `lint` once branch protection makes it test against the base as it is: see *Branch protection* below. When the second branch had already merged its change, `kit:spec-merge` says how to take it back out and renumber (step 3, *After the change is archived*).
+
+## Setting it up in a repo
+
+1. **The config.** `.spec.json` at the repo's top names the folders (`spec-format.md` › The script). Every path in it is relative to it. Add it, with the spec folder, in a PR before the one that adds the CI workflow: `gate --base` stops when the base has no config, so the workflow can't judge the PR that adds it.
+2. **The spec folder**, with at least one spec file and the open-questions file. Run `spec.py lint` until it's clean.
+3. **The switch.** A `## Spec` heading in `.claude/kit/skills/do-issue.md`. Without it, kit's spec skills stop, and `kit:do-issue` and the agents don't apply the spec. It holds four lines:
+   - `Config:` the config's path from the repo's top, only when it isn't `.spec.json`. The CI below needs `.spec.json` at the top: `gate --base` refuses a config anywhere else.
+   - `Target:` the target spec, a file or folder.
+   - `Background only:` decision records, notes and anything else that explains why and is never a source of behavior.
+   - `Guideline:` the rule the repo cites, and where it's written.
+4. **Optional skill extensions**: `.claude/kit/skills/spec-audit.md` with `## Code map`, which code makes each spec file's rules true; and `## Notes` in any of the four skills' extensions.
+5. **CI**, a code-owner rule and branch protection, below. The PR that adds the workflow changes a file that counts as behavior and no spec file, so it needs the `no-spec-impact` label and a `No spec impact: <reason>` line to pass its own check.
+6. **Generated blocks.** A block between `spec-generated` markers is regenerated by the repo's own script, in its build or test job, which then fails on `git diff --exit-code` over the spec folder. That job runs a fixed command from the workflow, never the command a marker names: the marker is text a PR can change.
+
+### CI
+
+The workflow below runs `spec.py` from kit itself, checked out at the release kit's catalog names, the same release every session runs. It doesn't vendor a copy. kit's repo is private, so the job reads it with a deploy key.
+
+What it guards against, and how:
+- **The PR's code never runs here.** The job checks the PR out as data and runs only kit's `spec.py`, whose git calls run no hooks, filters or diff drivers from the checkout. Builds and tests go in another job, which never sees the key.
+- **The key** is a read-only deploy key on jbrecht/kit, one per consuming repo, so one can be revoked without breaking the others. It's in `with:` on the two checkouts of kit only, never in the job's environment, and `persist-credentials: false` takes it off disk after each checkout.
+- **The PR's text** (its description, labels and base branch) reaches the shell only through `env:`, never `${{ }}` inside `run:`, and the description is written to a file with `printf '%s'`.
+- **The release.** The catalog's `ref` is read from kit's `main`, must be exactly `vX.Y.Z`, and is checked out as `refs/tags/<tag>`, since checkout prefers a branch of the same name over a tag. The job relies on kit's release tags never being moved or deleted (CLAUDE.md › Releases in kit; a ruleset to enforce it is #203).
+- **Fork PRs** get no secrets, so the checkout of kit fails and the check fails. That's the safe default. Don't push a fork's branch into the repo to run the check: pushing runs that branch's workflows, with every secret the repo holds, before anyone reviews it. Check it by hand instead, as *Checking a fork's PR by hand* below says. Never add a condition that skips the job when the secret is missing: GitHub counts a skipped job as passing a required check. Dependabot's PRs get only Dependabot secrets: store the key there too, or expect its PRs to fail.
+
+Set it up:
+1. Make a key pair for this repo, outside any checkout (a session's scratch directory, or a temp folder), so it can't be committed: `ssh-keygen -t ed25519 -N '' -C 'kit read: <owner>/<repo>' -f kit-read-key`.
+2. Add `kit-read-key.pub` to jbrecht/kit (Settings › Deploy keys), with write access off. Only kit's owner can.
+3. Add the private key as the Actions secret `KIT_DEPLOY_KEY` in the consuming repo (`gh secret set KIT_DEPLOY_KEY -R <owner>/<repo> < kit-read-key`), then delete both files.
+4. Add the workflow as `.github/workflows/spec.yml`:
+
+```yaml
+name: Spec
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spec-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  spec:
+    name: Spec
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the PR, as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read kit's catalog
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          repository: jbrecht/kit
+          ref: main
+          ssh-key: ${{ secrets.KIT_DEPLOY_KEY }}
+          path: kit-catalog
+          sparse-checkout: .claude-plugin/marketplace.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Find the release the catalog names
+        id: catalog
+        run: |
+          tag=$(jq -r '[.plugins[] | select(.name == "kit") | .source.ref]
+                       | if length == 1 then .[0] else error("expected one kit entry") end' \
+                kit-catalog/.claude-plugin/marketplace.json)
+          if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "The catalog's kit ref isn't a release tag." >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Check out kit at that release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          repository: jbrecht/kit
+          ref: refs/tags/${{ steps.catalog.outputs.tag }}
+          ssh-key: ${{ secrets.KIT_DEPLOY_KEY }}
+          path: kit
+          sparse-checkout: plugins/kit/scripts
+          persist-credentials: false
+
+      - name: Gate, lint and check citations
+        working-directory: repo
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          git -C ../kit rev-parse HEAD
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          spec=../kit/plugins/kit/scripts/spec.py
+          rc=0
+          python3 -I "$spec" gate --base "origin/$BASE" --labels "$PR_LABELS" --pr-body "$RUNNER_TEMP/pr-body.md" || rc=1
+          python3 -I "$spec" lint || rc=1
+          python3 -I "$spec" refs --pr-body "$RUNNER_TEMP/pr-body.md" || rc=1
+          exit $rc
+```
+
+`refs` with no paths scans the config's `cite` globs; a config without `cite` makes it stop with an error, so leave that line out until the repo's tests cite rules. The `edited`, `labeled` and `unlabeled` events re-run the gate when the description or the labels change, and `concurrency` cancels an older run so it can't report after a newer one. Pin `actions/checkout` by commit, as above, and move the pin deliberately.
+
+### What the config can't protect: the workflow
+
+`gate --base` takes its config from the base, so a PR can't loosen the gate through `.spec.json`. But on `pull_request`, GitHub runs the workflow as the PR has it, so a PR can loosen the workflow itself and drop the gate, or add another workflow that reports a passing check of the same name. So can an agent that "fixes CI". And `lint` and `refs` read the PR's own config, so a PR can narrow what they check. A code-owner rule over the workflows and the config stops such a PR from merging:
+
+```
+# .github/CODEOWNERS
+/.github/workflows/          @<owner>
+/.spec.json                  @<owner>
+/.github/CODEOWNERS          @<owner>
+```
+
+and turn on "Require review from Code Owners" in the branch's protection. With one maintainer, who is also the author of the PRs their agents open, GitHub can't take their own approval, so a PR that touches these files needs a deliberate bypass to merge: that's the point. kit's release-engineer flags such a PR at the ship gate (#199).
+
+It can't stop a branch from reading the key. On `pull_request`, a branch pushed to the repo runs its own workflows, with the repo's secrets, before anyone reviews it, so anyone who can push a branch here can read `KIT_DEPLOY_KEY`. That's why the key is read-only and one per repo: remove it from kit and make a new one when someone with push access leaves, or when a branch's workflow looks wrong.
+
+The `no-spec-impact` label is a process check, not a control: whoever can open a PR can add it and write a reason. The reason is for a reviewer to judge, and kit's release-engineer judges it at the ship gate (#199).
+
+### Checking a fork's PR by hand
+
+A fork's PR fails the `Spec` check because it gets no secrets. Check it by hand without running its code: a checkout of it can run hooks the fork wrote (a `post-checkout` hook through husky, say), and Claude Code applies a checkout's settings, hooks and kit extensions to any session started in it. So:
+
+1. Fetch the base and the PR into refs of their own, from your usual checkout: `git fetch origin <base> +pull/<N>/head:refs/pr/<N>`. Note the commit you'll check: `git rev-parse refs/pr/<N>`.
+2. Make a detached worktree with hooks, Git LFS downloads and submodules off, in a scratch folder outside every checkout and folder your editor or Claude Code trusts: `GIT_LFS_SKIP_SMUDGE=1 git -c core.hooksPath=/dev/null -c submodule.recurse=false worktree add --detach <scratch>/pr-<N> refs/pr/<N>`.
+3. In it, run the released kit's `spec.py` (never a working copy of kit) as the workflow does, with the PR's labels and its description saved to a file: `python3 -I <kit>/scripts/spec.py gate --base origin/<base> --labels <labels> --pr-body <file>`, then `lint`, then `refs --pr-body <file>`.
+4. Run nothing else there: no install, no editor, no session. Then `git worktree remove --force <scratch>/pr-<N>` and `git update-ref -d refs/pr/<N>`.
+
+Merging it then takes a bypass of the failing check, which skips every rule the PR hasn't met, and merges whatever head the PR has by then. Before bypassing, check that `Spec` is the only one, read any change under `.github/` and to `.spec.json` yourself, and check that the PR's head is still the commit you checked (`gh pr view <N> --json headRefOid`). If it moved, after a push or an Update branch, check again.
+
+### Branch protection
+
+On the base branch: require the `Spec` check, with GitHub Actions as its expected source so a commit status posted by hand can't stand in for it, require branches to be up to date before merging (so `lint` runs on top of whatever merged first, and catches two PRs that each add the same ID), and require review from code owners, with approval of the most recent push, so an approval doesn't carry over to commits pushed after it.
+
+## umami-app's extensions, as an example
+
+umami-app keeps its spec under `docs/v2/`. These are its files as it would write them; kit never edits a consuming repo, so they live here only as an example.
+
+`.spec.json`:
+
+```json
+{
+  "spec": "docs/v2/spec",
+  "changes": "docs/v2/changes",
+  "not_behavior": ["**/*.md", "docs/**"],
+  "cite": ["tests/**", "src/**/*.test.ts"]
+}
+```
+
+`.claude/kit/skills/do-issue.md`:
+
+```markdown
+## Spec
+- Target: `docs/v2/target-spec.md`
+- Background only: `docs/v2/decisions/`, meeting notes, PR threads and code comments
+- Guideline: G19 in `docs/v2/meta-architecture.md`, "The spec says what is true now"
+```
+
+`.claude/kit/skills/spec-audit.md`:
+
+```markdown
+## Code map
+- `blocks.md` (BLK): `src/server/blocks/`, and the attendee list in `src/app/events/`
+- `profiles.md` (PRF): `src/server/profiles/`, `src/app/members/`
+- Leave out `src/generated/`: Prisma writes it.
+
+## Notes
+- Rules about email delivery can't be read from the code; the delivery tests in `tests/email/` check them.
+```
+
+The agents' extensions gain their spec lines with #199.
+
+## Running spec.py by hand
+
+```bash
+python3 -I <kit>/scripts/spec.py lint
+```
+
+where `<kit>` is the installed plugin (a folder under `~/.claude/plugins/cache/jbrecht/kit/`) or `plugins/kit` in a checkout of kit. Run it from the repo's top, or pass `--config`. Inside a session, the skills run it for you: each call asks for approval in default permission mode, and each skill says how many it will make.
+
+## Not yet: a spec-steward agent
+
+`spec.py lint` checks the spec's form, not its meaning: two rules in different files can contradict each other and both lint clean. For now, code-reviewer checks that a spec edit contradicts no other spec file (#199). If contradictions between spec files get past that, a `spec-steward` agent, one that reads the whole spec for coherence, is the candidate, once it passes kit's test for adding an agent.
