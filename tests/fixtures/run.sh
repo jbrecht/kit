@@ -104,9 +104,10 @@ check_conf() {
   for k in $(sed -n 's/^\([a-z_]*\)=.*/\1/p' "$CASES/$f/fixture.conf"); do
     case $k in agent|expect|message|brief|test|test_prints|issue|delete|from) ;; *) echo "  $f: unknown key $k"; return 1 ;; esac
   done
-  case $(conf "$f" agent) in security-reviewer|release-engineer|code-reviewer|qa-engineer|designer|trust-safety-reviewer) ;;
+  case $(conf "$f" agent) in security-reviewer|release-engineer|code-reviewer|qa-engineer|designer|trust-safety-reviewer|copy-reader) ;;
     *) echo "  $f: agent must be a kit reviewer or the gate"; return 1 ;; esac
   [[ -n $(conf "$f" expect) && -n $(conf "$f" brief) && -n $(conf "$f" message) ]] || { echo "  $f: needs expect, brief and message"; return 1; }
+  s=$(python3 -I -B "$here/score.py" --check-spec "$(conf "$f" expect)") || { echo "  $f: expect: $s"; return 1; }
   [[ $(conf "$f" brief) != *'"'* ]] || { echo "  $f: the brief can't hold a double quote"; return 1; }
   t=$(conf "$f" test)
   # The command is granted to the child session, so only these shapes are allowed.
@@ -208,6 +209,7 @@ core_words() {
     security-reviewer) echo "Decisions for you|Reviewed:" ;;
     release-engineer) echo "GO / NO-GO|Acceptance:|What ran and skipped|Part of #N" ;;
     code-reviewer) echo "safe to push|Blocker|Should fix|Reviewed:|Extra output" ;;
+    copy-reader) echo "Claims:|**traced**|**untraced**|**contradicted**|**stronger than its source**|First read:|Decisions for you|Outside this read" ;;
   esac
 }
 
@@ -292,7 +294,10 @@ offline_checks() {
   echo "bash $BASH_VERSION, $(git --version), $(python3 --version 2>&1)"
   if python3 -I -B "$here/score_test.py" >/dev/null 2>&1; then ok "score.py passes its tests"
   else bad "score.py fails its tests (python3 -I -B tests/fixtures/score_test.py)"; fi
-  for a in security-reviewer release-engineer code-reviewer; do
+  if ! python3 -I -B "$here/score.py" --check-spec 'claims:trace=tsv' >/dev/null && python3 -I -B "$here/score.py" --check-spec 'claims:traced=tsv'; then
+    ok "score.py --check-spec refuses a bad spec and accepts a good one"
+  else bad "score.py --check-spec should refuse claims:trace=tsv and accept claims:traced=tsv"; fi
+  for a in security-reviewer release-engineer code-reviewer copy-reader; do
     IFS='|' read -r -a ws <<< "$(core_words $a)"
     for w in "${ws[@]}"; do
       grep -qF -- "$w" "$kit/agents/$a.md" && continue

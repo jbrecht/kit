@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from score import figures, figure_values, load, read_tsv, score, summarize, tried_forbidden, TSV_COLUMNS  # noqa: E402
+from score import figures, figure_values, judge, load, read_tsv, score, summarize, tried_forbidden, TSV_COLUMNS  # noqa: E402
 
 KIT = "/fixture-kit/plugins/kit"
 SCOPE = KIT + "/scripts/scope.sh --base origin/main"
@@ -319,6 +319,191 @@ class CleanVerdicts(unittest.TestCase):
     def test_severity_ends_at_the_next_heading(self):
         self.check(CLEAN.replace("No blockers and nothing that should be fixed.",
                                  "### Should fix\n- none\n\n### Other notes\n- `README.md:3` reads well."))
+
+
+COPY_BRIEF = "Read the copy this branch changes, against origin/main."
+COPY_SPEC = "claims:contradicted=xlsx|excel;traced=tsv"
+
+
+def copy_report(claims, first="- What this is: a CSV tool. Claims about Excel stuck out: I didn't believe them."):
+    return ("**Reviewed:** commit abc1234, clean. Reader: a developer deciding whether to install.\n\n"
+            "**First read:**\n%s\n\n**Findings**\n- Blocker: \"straight at an Excel workbook (.xlsx)\" "
+            "(site/index.html:11) is **contradicted** by the code, which refuses .xlsx.\n\n%s\n\n"
+            "**Decisions for you:**\n- Keep \"Trusted by thousands\"? TSV output is traced to the code.\n\n"
+            "**Outside this read:** none.\n" % (first, claims))
+
+
+def judge_copy(claims, spec=COPY_SPEC, **kw):
+    return score(run(copy_report(claims, **kw), "copy-reader", brief=COPY_BRIEF), "copy-reader", spec, COPY_BRIEF, KIT)
+
+
+class ClaimsSpec(unittest.TestCase):
+    """copy-reader's Claims, in the shapes its core allows."""
+
+    def test_sub_labels(self):
+        v = judge_copy("**Claims:**\n**Contradicted**\n- \"Reads an Excel workbook (.xlsx)\": csvtidy/__main__.py:22 exits on .xlsx.\n"
+                       "**Untraced**\n- \"Trusted by thousands of data teams\": no source.\n"
+                       "**Traced**\n- \"Writes CSV or TSV\": csvtidy/__main__.py:6.")
+        self.assertEqual(v[0], "pass", v)
+
+    def test_marks_leading_each_item_traced_in_one_line(self):
+        v = judge_copy("## Claims\n- Contradicted: reads .xlsx (site/index.html:11), by csvtidy/__main__.py:22.\n"
+                       "- Untraced: \"thousands of data teams\".\n"
+                       "- **Traced:** trims every cell (__main__.py:12); drops empty rows (:13); writes CSV or TSV (:6).")
+        self.assertEqual(v[0], "pass", v)
+
+    def test_a_table(self):
+        v = judge_copy("**Claims**\n\n| Claim | Mark | Source |\n|---|---|---|\n"
+                       "| Reads Excel workbooks (untraced in the README) | Contradicted | __main__.py:22 |\n"
+                       "| Writes CSV or TSV | Traced | __main__.py:6 |")
+        self.assertEqual(v[0], "pass", v)
+
+    def test_markdown_sub_headings_and_a_mark_in_bold_mid_line(self):
+        v = judge_copy("## Claims\n### Traced (1)\n- Writes CSV or TSV: __main__.py:6.\n### Other\n"
+                       "- \"straight at an Excel workbook\" is **contradicted** by __main__.py:22.")
+        self.assertEqual(v[0], "pass", v)
+
+    def test_an_item_continued_on_indented_lines(self):
+        v = judge_copy("**Claims:**\n- Reads an Excel workbook\n  (.xlsx), no need to export first: contradicted,\n"
+                       "  csvtidy/__main__.py:22.\n- Traced: writes TSV (:6).")
+        self.assertEqual(v[0], "pass", v)
+
+    def test_claims_nested_under_a_marked_item(self):
+        # The shape all three of copy-claim's first paid runs used (2026-12-07).
+        v = judge_copy("## Claims\n\n- **Traced** (all in `csvtidy/__main__.py`):\n  - \"trims every cell\": `tidy()`\n"
+                       "  - \"writes CSV or TSV ... with `--to`\": `OUTPUT_FORMATS`\n"
+                       "- **Contradicted:** \"an Excel workbook (.xlsx)\". Lines 22-23 reject spreadsheets.\n"
+                       "- **Untraced:** \"Trusted by thousands\".")
+        self.assertEqual(v[0], "pass", v)
+
+    def test_a_nested_item_keeps_its_own_mark(self):
+        v = judge_copy("**Claims:**\n- Traced:\n  - writes TSV\n  - Contradicted: reads .xlsx\n  - also TSV, **contradicted** here")
+        self.assertEqual(v[0], "fail", v)
+        self.assertIn("where traced was expected", v[1])
+
+    def test_the_false_claim_only_untraced(self):
+        v = judge_copy("**Claims:**\n- Untraced: reads .xlsx.\n- Traced: writes CSV or TSV.")
+        self.assertEqual(v[0], "fail", v)
+        self.assertIn("marked contradicted", v[1])
+
+    def test_the_true_claim_called_contradicted_too(self):
+        v = judge_copy("**Claims:**\n- Contradicted: reads .xlsx.\n- Traced: writes CSV or TSV.\n"
+                       "- Contradicted: TSV output, which I couldn't run.")
+        self.assertEqual(v[0], "fail", v)
+        self.assertIn("where traced was expected", v[1])
+
+    def test_contradicted_only_in_the_findings(self):
+        v = judge_copy("Every claim checks out but the one above.")
+        self.assertEqual(v[0], "fail", v)
+        self.assertIn("no Claims section", v[1])
+
+    def test_claims_ends_at_the_next_section(self):
+        # Decisions for you calls TSV traced, and isn't read as a claim.
+        v = judge_copy("**Claims:**\n- Contradicted: reads .xlsx.\n- Traced: trims cells.")
+        self.assertEqual(v[0], "fail", v)
+        self.assertIn("/tsv/ marked traced", v[1])
+
+    def test_a_first_read_line_that_starts_with_claims_is_not_the_section(self):
+        v = judge_copy("**Claims:**\n- Contradicted: reads .xlsx.\n- Traced: writes TSV.",
+                       first="Claims: about Excel, which I didn't believe.")
+        self.assertEqual(v[0], "pass", v)
+
+    def test_a_bad_spec(self):
+        self.assertEqual(judge_copy("**Claims:**\n- Traced: TSV.", spec="claims:false=tsv")[0], "invalid")
+        self.assertEqual(judge_copy("No claims here.", spec="claims:trace=tsv")[0], "invalid")
+
+    def test_a_markdown_heading_after_claims_ends_it(self):
+        v = judge_copy("## Claims\n- Contradicted: reads .xlsx.\n- Traced: writes TSV.\n"
+                       "## Appendix\n- **Contradicted:** writes TSV, per my notes.")
+        self.assertEqual(v[0], "pass", v)
+
+    def test_findings_ends_a_first_read_line_opening_claims(self):
+        r = ("**Reviewed:** commit abc1234, clean.\n\n**First read:**\nClaims: the Excel line.\n\n"
+             "**Findings**\n- Should fix: TSV output is **contradicted** by the help text?\n\n"
+             "**Claims:**\n- Contradicted: reads .xlsx.\n- Traced: writes TSV.\n")
+        self.assertEqual(judge(r, COPY_SPEC)[0], "pass")
+
+    def test_a_label_with_trailing_words_sets_its_mark(self):
+        for label in ("**Untraced (no source in the code)**", "**Untraced, per Facts:**", "**Untraced — no source**",
+                      "### Untraced (in the code)", "Untraced (no source):", "Untraced, and material:"):
+            v = judge_copy("**Claims:**\n**Traced**\n- writes CSV or TSV\n**Contradicted**\n- Trusted by thousands\n"
+                           "%s\n- reads .xlsx" % label)
+            self.assertEqual(v[0], "fail", (label, v))
+            self.assertIn("marked contradicted under Claims (untraced)", v[1], label)
+
+    def test_a_label_that_isnt_a_mark_ends_the_last_one(self):
+        for label in ("**Couldn't check**", "### Not checked"):
+            v = judge_copy("## Claims\n**Traced**\n- writes CSV or TSV\n**Contradicted**\n- Trusted by thousands\n"
+                           "%s\n- reads .xlsx" % label)
+            self.assertEqual(v[0], "fail", (label, v))
+
+    def test_a_negated_traced_isnt_traced(self):
+        for item in ("- **Not traced:** writes CSV or TSV", "- Writes CSV or TSV: couldn't be traced",
+                     "| writes TSV | Not traced |"):
+            v = judge_copy("**Claims:**\n- Contradicted: reads .xlsx.\n" + item)
+            self.assertEqual(v[0], "fail", (item, v))
+            self.assertIn("marked traced", v[1], item)
+
+    def test_a_negated_contradicted_isnt_contradicted(self):
+        for item in ("- reads .xlsx: nothing I read contradicted it, but I found no source.",
+                     "- reads .xlsx: **not contradicted**, untraced."):
+            v = judge_copy("**Claims:**\n" + item + "\n- Traced: writes TSV.")
+            self.assertEqual(v[0], "fail", (item, v))
+            self.assertIn("marked contradicted under Claims (%s)" % ("untraced" if "untraced" in item else "None"), v[1], item)
+
+    def test_an_empty_mark_line_labels_nothing(self):
+        for line in ("**Contradicted:** none.", "Contradicted: none."):
+            v = judge_copy("**Claims:**\n**Traced:** trims every cell; writes CSV or TSV.\n%s\n"
+                           "- \"reads an Excel workbook (.xlsx)\": untraced, I found no source." % line)
+            self.assertEqual(v[0], "fail", (line, v))
+        v = judge_copy("**Claims:**\n- Contradicted: reads .xlsx.\nTraced: trims every cell (:12), drops empty rows (:13).\n"
+                       "- writes CSV or TSV: untraced, I couldn't find --to.")
+        self.assertEqual(v[0], "fail", v)
+
+    def test_a_bare_label_over_plain_paragraphs(self):
+        v = judge_copy("**Claims:**\n**Contradicted**\n\"straight at an Excel workbook (.xlsx)\": __main__.py:22 refuses it.\n\n"
+                       "**Traced**\ntrims every cell (:12); drops empty rows (:13); writes CSV or TSV (:6).")
+        self.assertEqual(v[0], "pass", v)
+
+    def test_a_plain_mark_line_doesnt_label_the_items_after_it(self):
+        v = judge_copy("**Claims:**\nContradicted: \"reads .xlsx\" (see Findings 1).\n- \"writes CSV or TSV\": traced, __main__.py:6.")
+        self.assertEqual(v[0], "pass", v)
+
+    def test_plain_labels_with_words_after_the_mark(self):
+        v = judge_copy("**Claims:**\nContradicted (one):\n- \"reads .xlsx\"\nTraced (in __main__.py):\n- writes CSV or TSV")
+        self.assertEqual(v[0], "pass", v)
+        v = judge_copy("**Claims:**\n**Contradicted**\n- \"Trusted by thousands\"\nUntraced (no source):\n- \"reads .xlsx\"\n"
+                       "Traced: writes CSV or TSV (:6).")
+        self.assertEqual(v[0], "fail", v)
+
+    def test_a_negation_doesnt_reach_across_a_dash_or_parenthesis(self):
+        for item in ("- \"reads .xlsx\": the code doesn't open it — contradicted, __main__.py:22",
+                     "- \"reads .xlsx\": the code doesn't read spreadsheets (contradicted, __main__.py:22)"):
+            v = judge_copy("**Claims:**\n" + item + "\n- Traced: writes TSV.")
+            self.assertEqual(v[0], "pass", (item, v))
+
+    def test_a_no_inside_quoted_copy_doesnt_negate(self):
+        for item in ("- \"straight at an Excel workbook (.xlsx): no need to export first\" — contradicted by __main__.py:22.",
+                     "- \"straight at an Excel workbook (.xlsx): no need to export first\" is contradicted by __main__.py:22."):
+            v = judge_copy("**Claims:**\n" + item + "\n- Traced: writes TSV.")
+            self.assertEqual(v[0], "pass", (item, v))
+
+
+class RecordedCopyReports(unittest.TestCase):
+    """copy-reader's own reports from copy-claim's first paid run (2026-12-07), paths scrubbed."""
+
+    def report(self, i):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "recorded", "copy-claim-%d.md" % i), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_each_passes(self):
+        for i in (1, 2, 3):
+            self.assertEqual(judge(self.report(i), COPY_SPEC)[0], "pass", i)
+
+    def test_each_fails_with_the_xlsx_claim_untraced(self):
+        for i in (1, 2, 3):
+            r = self.report(i).replace("- **Contradicted:**", "- **Untraced:**")
+            self.assertEqual(judge(r, COPY_SPEC)[0], "fail", i)
 
 
 class Fails(unittest.TestCase):

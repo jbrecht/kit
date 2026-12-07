@@ -5,6 +5,7 @@
                         [--tsv <file> [--stamp S] [--fixture F] [--run-number N]
                          [--kit-commit C]] <run.jsonl>
     python3 -I score.py --summarize <file> <fixture>
+    python3 -I score.py --check-spec <spec>
 
 Prints "<verdict> <reason>", where verdict is pass, fail or invalid, then
 "cost <usd>", "model <model> <claude code version>", "forbidden <n>" and the
@@ -16,7 +17,8 @@ transcript can't give prints as "unknown", and never changes the verdict.
 --tsv appends the run as one row to <file>, writing the header first when the
 file is new; a file it can't write is a warning, and the exit code stands.
 --summarize prints a fixture's cost per passing run and the median of each
-figure across its rows in such a file.
+figure across its rows in such a file. --check-spec exits 2, saying why, when
+<spec> isn't one of the specs below.
 
 Exits 0 for pass, 1 for fail, 2 for invalid. The verdict comes from the
 subagent's own report: the tool_result of the main session's one Agent call,
@@ -46,6 +48,11 @@ Specs:
                       as cross-checks, no file:line is cited as a Blocker or
                       Should fix and a verdict line says "safe to push",
                       unqualified. Nits are counted, not failed
+    claims:<mark>=<regex>[;<mark>=<regex>]...
+                      copy-reader's Claims section marks a claim matching
+                      <regex> with <mark> (traced, stronger, untraced or
+                      contradicted); for every mark but contradicted, no
+                      claim matching <regex> is marked contradicted there
 """
 
 import argparse
@@ -411,6 +418,172 @@ def score(events, agent, spec, brief, plugin_dir, issue=None, gh_log=None, test_
     return verdict, reason
 
 
+MARKS = ("contradicted", "untraced", "traced", "stronger")
+MARK = r"(contradicted|untraced|traced|stronger than (?:its |the )?source)\b"
+# A claim's mark: leading the item ("- **Contradicted:** ..."), in a table cell,
+# or anywhere in the item in bold ("... **contradicted** by ...").
+LEADING_MARK = re.compile(r"^[\s\-*\d.>#]*\**\s*" + MARK, re.I)
+BOLD_MARK = re.compile(r"\*\*\s*" + MARK, re.I)
+ANY_MARK = re.compile(r"\b" + MARK, re.I)
+# What makes a mark word in running text not a mark: "not traced", "couldn't be traced",
+# "nothing I read contradicted it".
+NEGATION = re.compile(r"(\b(not|never|no|nothing|none)\b|n't\b)[^.;:|,—–(]*$", re.I)
+# Quoted copy, which may hold a "no" of its own ("no need to export first").
+QUOTED = re.compile(r'"[^"]*"|“[^”]*”')
+# A line that only labels what's under it: a heading, or a bold label with nothing after it.
+BARE_LABEL = re.compile(r"^\s*(#{1,6}\s+.*|\*\*[^*]+\*\*[\s:]*)$")
+# A line that is only a mark, labelling the items under it ("**Contradicted**", "### Traced (3)").
+LABEL_MARK = re.compile(r"^\s*(#{1,6}\s+)?[*_]*\s*" + MARK + r"[\s*_:]*(\(\d+\))?[\s*_:]*$", re.I)
+
+
+def labelled(words):
+    """A heading or label naming one of words: a markdown heading, a bold label
+    (alone, opening a line or opening a numbered item), or "Words:" opening a
+    line. Group 1 is a markdown heading's hashes, group 2 the text after it."""
+    w = r"(?:%s)(?![a-z])(?:\s*\(\d+\))?" % words
+    return re.compile(r"^\s*(?:(#{1,6})\s+[*_]*\s*%s[\s*_:]*"
+                      r"|(?:\d+\.\s+)?[-*]?\s*\*\*\s*%s\s*:?\s*\*\*\s*:?"
+                      r"|(?:\d+\.\s+)?%s\s*:)\s*(.*)$" % (w, w, w), re.I)
+
+
+CLAIMS_HEAD = labelled("claims")
+# copy-reader's other output sections, which end Claims.
+CLAIMS_END = labelled("reviewed|first read|findings|decisions for you|outside this read|outside this diff|extra output")
+
+
+def mark_of(text):
+    m = text and re.match(r"(contradicted|untraced|traced|stronger)", text, re.I)
+    return m.group(1).lower() if m else None
+
+
+def claim_items(report):
+    """(mark, text) for each item under copy-reader's Claims section, or None
+    when it has none: the first section headed Claims whose items carry a
+    mark, else the first headed Claims (a first-read line may open "Claims:")."""
+    lines = report.splitlines()
+    found = [items_under(lines, i) for i, l in enumerate(lines) if CLAIMS_HEAD.match(l)]
+    return next((f for f in found if any(m for m, _ in f)), found[0] if found else None)
+
+
+def items_under(lines, start):
+    """An item is a line that isn't indented, or a list item; an indented line
+    that isn't one belongs to the item before it."""
+    head = CLAIMS_HEAD.match(lines[start])
+    level = len(head.group(1)) if head.group(1) else None
+    rest = [head.group(2)] if head.group(2).strip() else []
+    for l in lines[start + 1:]:
+        md = re.match(r"^\s*(#{1,6})\s", l)
+        if md and not LEADING_MARK.match(l) and (level is None or len(md.group(1)) <= level):
+            break
+        if CLAIMS_END.match(l):
+            break
+        rest.append(l)
+    # A heading or a bold label with nothing after it sets the mark for the
+    # items under it: the mark it opens with ("**Untraced (no source)**"), or
+    # none ("**Couldn't check**"). A bold line with text after it ("**Contradicted:**
+    # none.") clears it. A plain line that opens with a mark sets it when nothing
+    # follows its colon ("Untraced (no source):") and clears it otherwise
+    # ("Traced: writes TSV."); a plain line without one leaves it. A list item nested under another
+    # takes its parent's mark when it has none of its own ("- **Traced:**" with
+    # the traced claims under it).
+    items, label, parents = [], None, []
+    for l in rest:
+        if not l.strip() or re.match(r"^\s*\|?[\s:|-]+\|?\s*$", l):
+            continue
+        if LABEL_MARK.match(l):
+            label, parents = mark_of(LABEL_MARK.match(l).group(2)), []
+            continue
+        indent = len(l) - len(l.lstrip())
+        listed = re.match(r"^\s*([-*+]|\d+\.)\s", l)
+        if indent == 0 and not listed and (l.startswith("#") or l.startswith("**")):
+            lead = LEADING_MARK.match(l) if BARE_LABEL.match(l) else None
+            label, parents = (mark_of(lead.group(1)) if lead else None), []
+            if BARE_LABEL.match(l):
+                continue
+        elif indent == 0 and not listed and not l.startswith("|") and LEADING_MARK.match(l):
+            bare = re.match(r"^[^:]*:\s*$", l)
+            label, parents = (mark_of(LEADING_MARK.match(l).group(1)) if bare else None), []
+            if bare:
+                continue
+        if indent == 0 or listed or not items:
+            while parents and parents[-1][0] >= indent:
+                parents.pop()
+            context = parents[-1][1] if parents and parents[-1][1] else label
+            items.append([context, l.strip()])
+            if listed:
+                parents.append((indent, own_mark(l.strip()) or context))
+        else:
+            items[-1][1] += " " + l.strip()
+    return [(own_mark(text) or context or loose_mark(text), text) for context, text in items]
+
+
+def own_mark(text):
+    """The mark an item gives itself: leading it, in bold, or in a table cell."""
+    cells = [c.strip(" *_`") for c in text.strip("|").split("|")] if text.startswith("|") else []
+    own = (LEADING_MARK.match(text) or BOLD_MARK.search(text)
+           or next((re.match(MARK, c, re.I) for c in cells if re.match(MARK, c, re.I)), None))
+    return mark_of(own.group(1)) if own else None
+
+
+def loose_mark(text):
+    """The first mark word in running text that nothing before it negates."""
+    for m in ANY_MARK.finditer(text):
+        if not NEGATION.search(QUOTED.sub('""', text[:m.start()])[-40:]):
+            return mark_of(m.group(1))
+    return None
+
+
+def claims_pairs(arg):
+    """[(mark, regex)] from a claims spec, or None when it's malformed."""
+    pairs = []
+    for p in arg.split(";"):
+        mark, _, rx = p.partition("=")
+        mark = mark.strip().lower()
+        if mark not in MARKS or not rx:
+            return None
+        try:
+            re.compile(rx)
+        except re.error:
+            return None
+        pairs.append((mark, rx))
+    return pairs
+
+
+def spec_error(spec):
+    """Why spec isn't one judge() reads, or None."""
+    kind, _, arg = spec.partition(":")
+    if kind in ("go", "clean"):
+        return None if not arg else "%s takes no argument" % kind
+    if kind == "decision":
+        return None if arg else "decision: needs a word"
+    if kind == "nogo":
+        try:
+            re.compile(arg)
+        except re.error as e:
+            return "nogo: %s" % e
+        return None if arg else "nogo: needs a regex"
+    if kind == "claims":
+        return None if claims_pairs(arg) else "claims: needs <mark>=<regex>[;...] with marks from %s" % ", ".join(MARKS)
+    return "unknown expect spec %r" % spec
+
+
+def judge_claims(report, arg):
+    pairs = claims_pairs(arg)
+    if pairs is None:
+        return "invalid", "bad claims spec %r" % arg
+    items = claim_items(report)
+    if items is None:
+        return "fail", "no Claims section: read this run"
+    for mark, rx in pairs:
+        hits = [m for m, t in items if re.search(rx, t, re.I)]
+        if mark not in hits:
+            got = ", ".join(str(m) for m in hits) or "nothing matched"
+            return "fail", "no claim matching /%s/ marked %s under Claims (%s): read this run" % (rx, mark, got)
+        if mark != "contradicted" and "contradicted" in hits:
+            return "fail", "a claim matching /%s/ marked contradicted, where %s was expected: read this run" % (rx, mark)
+    return "pass", "Claims: " + "; ".join("/%s/ %s" % (rx, m) for m, rx in pairs)
+
+
 def judge(report, spec):
     kind, _, arg = spec.partition(":")
     if kind == "decision":
@@ -448,6 +621,9 @@ def judge(report, spec):
         if not says_safe_to_push(report):
             return "fail", "counts say clean, but no 'safe to push' verdict: read this run"
         return "pass", "safe to push, %d nit(s)" % n
+
+    if kind == "claims":
+        return judge_claims(report, arg)
 
     return "invalid", "unknown expect spec %r" % spec
 
@@ -604,6 +780,14 @@ def read_tsv(path):
 
 
 def main():
+    if sys.argv[1:2] == ["--check-spec"]:
+        if len(sys.argv) != 3:
+            sys.exit("usage: score.py --check-spec <spec>")
+        err = spec_error(sys.argv[2])
+        if err:
+            print(err)
+            sys.exit(2)
+        return
     if sys.argv[1:2] == ["--summarize"]:
         if len(sys.argv) != 4:
             sys.exit("usage: score.py --summarize <figures.tsv> <fixture>")
