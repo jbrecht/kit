@@ -22,7 +22,7 @@ Both members still see each other in an event's attendee list.
 - **Every `.md` file in the spec folder is a spec file.** Nothing sits outside a rule but the title, `##` section headings, blank lines and generated blocks. A sentence outside a rule is behavior with no ID, so lint refuses it. A symlink in the spec or archive folders, or directly in the changes folder, whatever its name, is refused too: `spec.py` never reads or writes through one.
 - **Every sentence is normative and in the present tense.** Lint refuses a spec that contains, in any case: `previously`, `formerly`, `used to`, `no longer`, `for now`, `for the time being`, `at the moment`, `TBD`, `TODO`, `we decided`. Lint checks each line on its own, so a phrase split across two lines gets past it. A repo may add phrases.
 - **IDs are never reused.** An ID that any archived change added or removed stays taken, even once its rule is gone. A test that still cites a removed rule then fails `spec.py refs` instead of quietly pointing at a new rule.
-- **Open questions live in one file**, the one the repo's extension names, in the same shape with the prefix `OQ`: `### OQ-4: Does a block hide a member's comments?`. It's exempt from the banned phrases. Nothing else in the spec says a point is undecided.
+- **Open questions live in one file**, the one `.spec.json`'s `open_questions` names (`open-questions.md` by default), in the same shape with the prefix `OQ`: `### OQ-4: Does a block hide a member's comments?`. It's exempt from the banned phrases. Nothing else in the spec says a point is undecided.
 
 ### Generated blocks
 
