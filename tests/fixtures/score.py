@@ -2,14 +2,27 @@
 
     python3 -I score.py --agent <name> --expect <spec> --brief <text>
                         --plugin-dir <dir> [--issue N --gh-log <file>] [--test <cmd>]
-                        <run.jsonl>
+                        [--tsv <file> [--stamp S] [--fixture F] [--run-number N]
+                         [--kit-commit C]] <run.jsonl>
+    python3 -I score.py --summarize <file> <fixture>
 
 Prints "<verdict> <reason>", where verdict is pass, fail or invalid, then
-"cost <usd>" and "model <model> <claude code version>". Exits 0 for pass, 1 for
-fail, 2 for invalid. The verdict comes from the subagent's own report: the
-tool_result of the main session's one Agent call, never the main session's
-echo of it, nor a tool_result inside the subagent (a file it read, a test's
-output), which may quote the very words the scorer looks for.
+"cost <usd>", "model <model> <claude code version>", "forbidden <n>" and the
+run's figures, one "<name> <number>" line each: the subagent's tokens
+(sub_input, sub_cache_read, sub_cache_write, sub_output), the main session's
+(main_*), the subagent's turns and tool_calls, and the bytes of tool output it
+received (tool_bytes, then tool_bytes_by_tool as Bash=N,Read=N). A figure the
+transcript can't give prints as "unknown", and never changes the verdict.
+--tsv appends the run as one row to <file>, writing the header first when the
+file is new; a file it can't write is a warning, and the exit code stands.
+--summarize prints a fixture's cost per passing run and the median of each
+figure across its rows in such a file.
+
+Exits 0 for pass, 1 for fail, 2 for invalid. The verdict comes from the
+subagent's own report: the tool_result of the main session's one Agent call,
+never the main session's echo of it, nor a tool_result inside the subagent (a
+file it read, a test's output), which may quote the very words the scorer
+looks for.
 
 A run is invalid, neither pass nor fail, when it can't count as a test of the
 core: the run didn't finish successfully, the main session didn't start
@@ -36,9 +49,11 @@ Specs:
 """
 
 import argparse
+import csv
 import json
 import os
 import re
+import statistics
 import sys
 
 FILE_LINE = re.compile(r"[\w./-]+\.[A-Za-z0-9]+:\d+")
@@ -437,7 +452,167 @@ def judge(report, spec):
     return "invalid", "unknown expect spec %r" % spec
 
 
+# (figure name, key in the result event's usage, key in its modelUsage)
+TOKEN_KINDS = (("input", "input_tokens", "inputTokens"), ("cache_read", "cache_read_input_tokens", "cacheReadInputTokens"),
+               ("cache_write", "cache_creation_input_tokens", "cacheCreationInputTokens"),
+               ("output", "output_tokens", "outputTokens"))
+TSV_COLUMNS = (["stamp", "fixture", "run", "verdict", "cost_usd", "model", "claude_code", "kit_commit"]
+               + ["%s_%s" % (who, k[0]) for who in ("sub", "main") for k in TOKEN_KINDS]
+               + ["turns", "tool_calls", "tool_bytes", "tool_bytes_by_tool"])
+
+
+def count(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def plain(s):
+    """A value from a transcript or the command line, safe in a TSV cell, a
+    Name=N list and a terminal."""
+    return re.sub(r"[^A-Za-z0-9_.:/@+-]", "_", str(s))[:80]
+
+
+def text_bytes(content):
+    """The UTF-8 bytes of a tool result's text; an image or other block is 0."""
+    if isinstance(content, str):
+        return len(content.encode("utf-8", "replace"))
+    if isinstance(content, list):
+        return sum(len(str(c.get("text") or "").encode("utf-8", "replace")) for c in content if isinstance(c, dict))
+    return 0
+
+
+def tokens(events):
+    """(subagent, main session) token counts, each a dict by kind, or None
+    when the result event doesn't give them. The subagent's are the run's
+    total (modelUsage, every model) less the main session's (usage). They
+    can't be summed from the subagent's own messages: the stream gives each
+    message's usage as it stood when the reply started, so output is
+    undercounted, and it leaves out the request that writes the report."""
+    result = next((e for e in reversed(events) if e.get("type") == "result"), None) or {}
+    usage, models = result.get("usage"), result.get("modelUsage")
+    main = {k: count(usage.get(u)) for k, u, _ in TOKEN_KINDS} if isinstance(usage, dict) else {}
+    if not main or None in main.values():
+        return None, None
+    if not isinstance(models, dict) or not models or not all(isinstance(m, dict) for m in models.values()):
+        return None, main
+    sub = {}
+    for k, _, m_key in TOKEN_KINDS:
+        parts = [count(m.get(m_key)) for m in models.values()]
+        if None in parts or sum(parts) < main[k]:
+            return None, main
+        sub[k] = sum(parts) - main[k]
+    return sub, main
+
+
+def figures(events):
+    """What the run spent: {"sub", "main"} token dicts, the subagent's
+    "turns" and "tool_calls", and "tool_bytes", the UTF-8 bytes of tool
+    output it received by tool name. Each is None when unknown."""
+    sub, main = tokens(events)
+    fig = {"sub": sub, "main": main, "turns": None, "tool_calls": None, "tool_bytes": None}
+    inner = [e for e in events if e.get("parent_tool_use_id") and e.get("type") in ("assistant", "user")]
+    if not any(e.get("type") == "assistant" for e in inner):
+        return fig
+    names, tool_turns, by_tool = {}, set(), {}
+    for n, e in enumerate(inner):
+        for c in (e.get("message") or {}).get("content") or []:
+            if not isinstance(c, dict):
+                continue
+            if e.get("type") == "assistant" and c.get("type") == "tool_use":
+                names[c.get("id")] = plain(c.get("name") or "other")
+                # One message arrives as an event per content block, all with its id.
+                tool_turns.add((e.get("message") or {}).get("id") or n)
+            elif e.get("type") == "user" and c.get("type") == "tool_result":
+                name = names.get(c.get("tool_use_id"), "other")
+                by_tool[name] = by_tool.get(name, 0) + text_bytes(c.get("content"))
+    # Every request that called a tool, and the one that wrote the report,
+    # which the stream doesn't carry.
+    fig["turns"], fig["tool_calls"], fig["tool_bytes"] = len(tool_turns) + 1, len(names), by_tool
+    return fig
+
+
+def figure_values(fig):
+    """The figures as (name, value) pairs in TSV column order; None is unknown."""
+    out = [("%s_%s" % (who, k[0]), (fig[who] or {}).get(k[0])) for who in ("sub", "main") for k in TOKEN_KINDS]
+    by_tool = fig["tool_bytes"]
+    out += [("turns", fig["turns"]), ("tool_calls", fig["tool_calls"]),
+            ("tool_bytes", None if by_tool is None else sum(by_tool.values())),
+            ("tool_bytes_by_tool", None if by_tool is None else ",".join("%s=%d" % kv for kv in sorted(by_tool.items())))]
+    return out
+
+
+def append_tsv(path, cells):
+    """Add one row to path, after the header when the file is new or empty."""
+    fresh = not os.path.exists(path) or os.path.getsize(path) == 0
+    with open(path, "a", encoding="utf-8") as fh:
+        if fresh:
+            fh.write("\t".join(TSV_COLUMNS) + "\n")
+        fh.write("\t".join(cells) + "\n")
+
+
+def number(x):
+    return "{:,}".format(int(x)) if float(x).is_integer() else "{:,.1f}".format(x)
+
+
+def summarize(rows, fixture):
+    """Lines for one fixture's rows of a figures file: cost per passing run,
+    then the median of each figure over the runs that have it."""
+    rows = [r for r in rows if r.get("fixture") == fixture]
+    if not rows:
+        return ["no runs of %s in the figures file" % plain(fixture)]
+
+    def known(col):
+        return [int(r[col]) for r in rows if re.fullmatch(r"\d+", r.get(col) or "")]
+
+    def median(col):
+        vals = known(col)
+        if not vals:
+            return "unknown"
+        return number(statistics.median(vals)) + ("" if len(vals) == len(rows) else " (%d of %d runs)" % (len(vals), len(rows)))
+
+    # A run with no cost (it never finished) isn't a free one: say how many had one.
+    costs = [float(r["cost_usd"]) for r in rows if re.fullmatch(r"\d+(\.\d+)?", r.get("cost_usd") or "")]
+    spent, passed = sum(costs), sum(1 for r in rows if r.get("verdict") == "pass")
+    partial = "" if len(costs) == len(rows) else "; cost known for %d of %d runs" % (len(costs), len(rows))
+    if not costs:
+        lines = ["cost per passing run: unknown (no run has a cost)"]
+    elif passed:
+        lines = ["cost per passing run: $%.4f (%d of %d passed%s)" % (spent / passed, passed, len(rows), partial)]
+    else:
+        lines = ["cost per passing run: none passed ($%.4f spent on %d run%s%s)" % (
+            spent, len(rows), "" if len(rows) == 1 else "s", partial)]
+    for who, label in (("sub", "subagent"), ("main", "main-session")):
+        lines.append("median %s tokens: " % label + ", ".join(
+            "%s %s" % (k[0].replace("_", " "), median("%s_%s" % (who, k[0]))) for k in TOKEN_KINDS))
+    tools = {}
+    with_bytes = [r for r in rows if re.fullmatch(r"\d+", r.get("tool_bytes") or "")]
+    for r in with_bytes:
+        for pair in filter(None, (r.get("tool_bytes_by_tool") or "").split(",")):
+            name, _, n = pair.partition("=")
+            if re.fullmatch(r"\d+", n):
+                tools.setdefault(plain(name), []).append(int(n))
+    # A run that never called a tool counts as 0 bytes from it.
+    per_tool = ", ".join("%s %s" % (name, number(statistics.median(vals + [0] * (len(with_bytes) - len(vals)))))
+                         for name, vals in sorted(tools.items()))
+    lines.append("median turns %s, tool calls %s, tool output %s bytes%s" % (
+        median("turns"), median("tool_calls"), median("tool_bytes"), " (%s)" % per_tool if per_tool else ""))
+    return lines
+
+
+def read_tsv(path):
+    with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+        return list(csv.DictReader(fh, delimiter="\t", quoting=csv.QUOTE_NONE))
+
+
 def main():
+    if sys.argv[1:2] == ["--summarize"]:
+        if len(sys.argv) != 4:
+            sys.exit("usage: score.py --summarize <figures.tsv> <fixture>")
+        try:
+            rows = read_tsv(sys.argv[2])
+        except OSError as e:
+            sys.exit("score.py: can't read %s: %s" % (sys.argv[2], e.strerror))
+        print("\n".join(summarize(rows, sys.argv[3])))
+        return
     ap = argparse.ArgumentParser()
     ap.add_argument("--agent", required=True)
     ap.add_argument("--expect", required=True)
@@ -446,6 +621,11 @@ def main():
     ap.add_argument("--issue")
     ap.add_argument("--gh-log")
     ap.add_argument("--test")
+    ap.add_argument("--tsv")
+    ap.add_argument("--stamp", default="")
+    ap.add_argument("--fixture", default="")
+    ap.add_argument("--run-number", default="")
+    ap.add_argument("--kit-commit", default="")
     ap.add_argument("run")
     a = ap.parse_args()
     events = load(a.run)
@@ -453,9 +633,20 @@ def main():
     init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})
     result = next((e for e in reversed(events) if e.get("type") == "result"), {})
     print("%s %s" % (verdict, reason))
-    print("cost %.4f" % float(result.get("total_cost_usd") or 0))
+    cost = "%.4f" % float(result.get("total_cost_usd") or 0)
+    print("cost " + cost)
+    has_cost = isinstance(result.get("total_cost_usd"), (int, float)) and not isinstance(result.get("total_cost_usd"), bool)
     print("model %s %s" % (init.get("model", "?"), init.get("claude_code_version", "?")))
     print("forbidden %d" % len(tried_forbidden(events)))
+    values = figure_values(figures(events))
+    for name, v in values:
+        print("%s %s" % (name, "unknown" if v is None else "none" if v == "" else v))
+    if a.tsv:
+        meta = [a.stamp, a.fixture, a.run_number, verdict, cost if has_cost else "", init.get("model", ""), init.get("claude_code_version", ""), a.kit_commit]
+        try:
+            append_tsv(a.tsv, [plain(m) for m in meta] + ["" if v is None else str(v) for _, v in values])
+        except OSError as e:
+            print("score.py: couldn't write %s: %s" % (a.tsv, e.strerror), file=sys.stderr)
     sys.exit({"pass": 0, "fail": 1}.get(verdict, 2))
 
 

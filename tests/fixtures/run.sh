@@ -6,7 +6,8 @@
 #       Free, and what CI runs: each fixture builds, scope.sh reads it, its test
 #       command prints what the fixture relies on, the stub gh serves its issue,
 #       the scorer passes its own tests, each core still has the words the
-#       scorer looks for, and a paid run's lock holds. Never starts claude.
+#       scorer looks for, a paid run's lock holds, and a paid run's figures
+#       reach its output and figures.tsv. Never starts claude.
 #
 #   tests/fixtures/run.sh [--only <fixture>]... [--runs N] [--model M]
 #                         [--budget USD] [--kit <plugin dir>] [--yes]
@@ -15,7 +16,10 @@
 #       each run, and prints a line per fixture and the total cost. A fixture
 #       passes when at least two thirds of its runs pass. Exits 1 if any
 #       fixture doesn't pass. It states the estimated cost and asks before it
-#       starts; --yes answers for you, once you've seen the estimate.
+#       starts; --yes answers for you, once you've seen the estimate. Under
+#       each fixture it prints the cost per passing run and the median of each
+#       run's figures (tokens, turns, tool output), and it writes one row per
+#       run to figures.tsv beside the transcripts.
 #
 # The paid mode runs this checkout's cores, scripts and fixtures as you, in
 # directories it marks trusted: run it only from main or a branch of your own,
@@ -33,7 +37,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 KIT_ROOT=$(cd "$here/../.." && pwd)
 CASES=$here/cases
 offline=0 runs=3 model="" budget="" kit="$KIT_ROOT/plugins/kit" yes=0 only=""
-usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
   case $1 in
     --offline) offline=1 ;;
@@ -247,6 +251,42 @@ lock_checks() {
   else bad "a paid run with no lock in its way should rebuild the fixture and give its lock back"; echo "$out" | tail -5 | sed 's/^/     | /'; fi
 }
 
+# A paid run's own lines, without a session: claude on PATH is a stub that
+# prints a recorded transcript, and HOME is a scratch one whose .claude.json
+# already trusts the fixture, so nothing asks expect and nothing real is read
+# or written. The transcript is a real run's (recorded/clean-diff.jsonl), with
+# its brief and every other text scrubbed, so the run scores invalid; the
+# figures it carries must still reach the output and figures.tsv.
+figures_checks() {
+  local s f rc out tsv
+  set -- $cases; f=$1
+  s=$(mktemp -d "$root/figures.XXXXXX") || { bad "figures checks: no scratch directory"; return; }
+  mkdir -p "$s/bin" "$s/home"
+  cp "$here/recorded/clean-diff.jsonl" "$s/transcript.jsonl"
+  printf '#!/bin/sh\ncat %s\n' "$s/transcript.jsonl" > "$s/bin/claude"
+  printf '#!/bin/sh\nexit 1\n' > "$s/bin/expect"; chmod +x "$s/bin/claude" "$s/bin/expect"
+  printf '{"projects":{"%s":{"hasTrustDialogAccepted":true}}}\n' "$s/$f/repo" > "$s/home/.claude.json"
+  # Without the stubs the run below would reach the real claude.
+  [[ -x $s/bin/claude && -x $s/bin/expect && -s $s/transcript.jsonl && -s $s/home/.claude.json ]] ||
+    { bad "figures checks: couldn't write the stub claude, expect, transcript and .claude.json"; return; }
+  out=$(HOME=$s/home PATH=$s/bin:$PATH KIT_FIXTURES_DIR=$s "$BASH" "$here/run.sh" --yes --runs 2 --only "$f" --kit "$kit" 2>&1 < /dev/null); rc=$?
+  tsv=$(compgen -G "$s/results/*/figures.tsv" | head -n 1)
+  if [[ $rc -eq 1 && $out == *"     cost per passing run: none passed (\$0.5486 spent on 2 runs)"* &&
+        $out == *"     median subagent tokens: input 12, cache read 92,488, cache write 20,030, output 1,710"* &&
+        $out == *"     median main-session tokens: input 4, cache read 36,822, cache write 12,321, output 771"* &&
+        $out == *"     median turns 6, tool calls 9, tool output 4,379 bytes (Bash 2,630, Read 1,749)"* ]]; then
+    ok "a paid run prints each fixture's cost per passing run and median figures"
+  else bad "a paid run should print each fixture's cost per passing run and median figures"; echo "$out" | tail -8 | sed 's/^/     | /'; fi
+  if [[ $out == *"summary: $f 0/2 (claude-opus-5-5 2.1.333, \$0.5486)"* ]]; then ok "a paid run's summary: line keeps its form"
+  else bad "a paid run's summary: line should keep its form"; echo "$out" | tail -2 | sed 's/^/     | /'; fi
+  if [[ -n $tsv && $(wc -l < "$tsv") -eq 3 && $out == *"figures.tsv in ${tsv%/figures.tsv}"* ]] &&
+     [[ $(awk -F'\t' 'NR==1{n=NF} NF!=n{bad=1} END{print bad+0, n}' "$tsv") == "0 20" ]] &&
+     [[ $(awk -F'\t' -v f="$f" 'NR>1 && $2==f && $4=="invalid" && $5=="0.2743" && $12==1710 && $19==4379 && $20=="Bash=2630,Read=1749"{n++} END{print n+0}' "$tsv") -eq 2 ]] &&
+     [[ $(awk -F'\t' 'NR==2{print $3} NR==3{print $3}' "$tsv" | tr '\n' ' ') == "1 2 " ]]; then
+    ok "a paid run writes figures.tsv beside the transcripts: a header and a row per run"
+  else bad "a paid run should write figures.tsv beside the transcripts: a header and a row per run"; [[ -n $tsv ]] && sed 's/^/     | /' "$tsv"; fi
+}
+
 offline_checks() {
   local f r out t want issue a w
   echo "bash $BASH_VERSION, $(git --version), $(python3 --version 2>&1)"
@@ -281,7 +321,7 @@ offline_checks() {
       else bad "$f: the stub gh and issue #$issue"; echo "$out" | sed 's/^/     | /'; fi
     fi
   done
-  [[ -n ${KIT_FIXTURES_NESTED:-} ]] || lock_checks
+  [[ -n ${KIT_FIXTURES_NESTED:-} ]] || { lock_checks; figures_checks; }
 }
 
 # Is <dir> trusted in ~/.claude.json?
@@ -343,6 +383,11 @@ paid() {
   stamp=$(date +%Y%m%d-%H%M%S)
   out_dir=$root/results/$stamp
   mkdir -p "$out_dir"
+  # The commit of the kit under test, marked when the plugin's files differ
+  # from it. No optional locks: another session may be committing there.
+  local commit
+  commit=$(git -C "$kit" rev-parse --short=12 HEAD 2>/dev/null) || commit=""
+  [[ -n $commit && -n $(git --no-optional-locks -C "$kit" status --porcelain -- . 2>/dev/null) ]] && commit=$commit-dirty
   for f in $cases; do
     build "$f" || { bad "$f: build"; continue; }
     r=$root/$f/repo
@@ -377,7 +422,8 @@ paid() {
     for i in $(seq 1 "$runs"); do
       cp "$r/.kit-run/$i/gh.log" "$out_dir/$f-$i.gh.log" 2>/dev/null
       out=$(python3 -I -B "$here/score.py" --agent "$agent" --expect "$(conf "$f" expect)" --brief "$brief" \
-        --plugin-dir "$kit" ${issue:+--issue "$issue" --gh-log "$r/.kit-run/$i/gh.log"} ${need:+--test "$need"} "$out_dir/$f-$i.jsonl")
+        --plugin-dir "$kit" ${issue:+--issue "$issue" --gh-log "$r/.kit-run/$i/gh.log"} ${need:+--test "$need"} \
+        --tsv "$out_dir/figures.tsv" --stamp "$stamp" --fixture "$f" --run-number "$i" --kit-commit "$commit" "$out_dir/$f-$i.jsonl")
       v=$(printf '%s\n' "$out" | head -n 1)
       cost=$(printf '%s\n' "$out" | sed -n 's/^cost //p')
       total=$(awk "BEGIN{printf \"%.4f\", $total+${cost:-0}}")
@@ -392,11 +438,12 @@ paid() {
     elif [[ $((p_n * 3)) -ge $((runs * 2)) ]]; then echo "ok   $f: pass $p_n/$runs$( [[ $i_n -gt 0 ]] && echo ", $i_n invalid")"
     else bad "$f: pass $p_n/$runs, fail $f_n, invalid $i_n"; fi
     printf '%s' "$lines"
+    python3 -I -B "$here/score.py" --summarize "$out_dir/figures.tsv" "$f" 2>&1 | sed 's/^/     /'
     summary="$summary $f $p_n/$runs$( [[ $x_n -gt 0 ]] && echo " (tried what cores forbid)"),"
   done
   cleanup
   trap - EXIT INT TERM
-  echo "model $m; total \$$total; transcripts in $out_dir"
+  echo "model $m; total \$$total; transcripts and figures.tsv in $out_dir"
   echo "summary:${summary%,} ($m, \$$total)"
 }
 
