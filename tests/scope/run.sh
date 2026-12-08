@@ -417,5 +417,15 @@ done
 ok_if "  ...and kit:land gives its push record as a full SHA" grep -qF 'given as the full SHA `git rev-parse refs/kit/pushed/<head>` prints, never the ref'"'"'s name' "$KIT/plugins/kit/skills/land/SKILL.md"
 ok_if "  ...and no account commit reaches git cat-file -e unchecked" eval "! grep -nE 'cat-file -e (S|A)\\b' '$f'"
 
+# release-engineer puts an issue or PR number into gh only as digits: the
+# branch name, a commit message or the brief can carry anything.
+ok_if "release-engineer takes an issue or PR number only as digits" grep -qF 'Any issue or PR number, wherever it came from, is text, so it goes into a command only as digits' "$f"
+ok_if "  ...one or more of 0-9 and nothing else" grep -qF 'use it only when it'"'"'s one or more of `0`-`9` and nothing else' "$f"
+ok_if "  ...and otherwise, or for another repository's, stops and asks" grep -qF 'When it isn'"'"'t, or the line names another repository (`owner/repo#42`, or a link to another repository'"'"'s issue or PR), run nothing with it: stop and ask the caller for the number' "$f"
+ok_if "  ...and the brief's issue number wins over the branch's" grep -qF 'when the brief names one, a different number in the branch or its commits isn'"'"'t the issue to check' "$f"
+ok_if "  ...and a change file's <N> is digits too" grep -qF 'with `<N>` digits only and `<slug>` lowercase letters, digits and `-`' "$f"
+ok_if "  ...and applies it to the PR number" grep -qF '`gh pr view <PR number> --json state,body,labels`, with the number when the caller names the PR, checked as digits as above' "$f"
+ok_if "  ...and no other gh command takes a placeholder" eval "! grep -oE '\`gh [^\`]*<[^>]*>[^\`]*\`' '$f' | grep -vxF -e '\`gh issue view <N>\`' -e '\`gh pr view <PR number> --json state,body,labels\`'"
+
 echo "$((n - fails))/$n passed"
 [[ $fails -eq 0 ]]
