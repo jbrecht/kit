@@ -497,6 +497,73 @@ class Skills(unittest.TestCase):
             self.assertIn("| `/kit:%s` |" % name, roster, name)
 
 
+AGENTS = os.path.join(os.path.dirname(SKILLS), "agents")
+SPEC_AGENTS = ("product-manager", "release-engineer", "code-reviewer", "qa-engineer")
+BASE_READERS = ("release-engineer", "code-reviewer", "qa-engineer")
+
+
+class Agents(unittest.TestCase):
+    """The agents and the skills that hold work to the spec: each acts behind the `## Spec` switch,
+    the reviewers and the gate take it from the base rather than the branch, none runs a command a
+    generated block names, and no agent core runs spec.py (scope.sh stays its one plugin script)."""
+
+    def read(self, kind, name):
+        path = os.path.join(AGENTS, name + ".md") if kind == "agent" else os.path.join(SKILLS, name, "SKILL.md")
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def files(self):
+        return [("agent", n) for n in SPEC_AGENTS] + [("skill", "do-issue"), ("skill", "land")]
+
+    def test_each_acts_behind_the_switch(self):
+        for kind, name in self.files():
+            self.assertIn("`## Spec` heading", self.read(kind, name), name)
+
+    def test_reviewers_and_gate_read_the_switch_from_the_base(self):
+        for name in BASE_READERS:
+            text = self.read("agent", name)
+            self.assertRegex(text, r"`git show <the base: ref [^>]*>:\.claude/kit/skills/do-issue\.md`", name)
+            self.assertIn("never the branch", text, name)
+        self.assertIn("git show refs/remotes/origin/<base>:.claude/kit/skills/do-issue.md", self.read("skill", "land"))
+
+    def test_none_runs_a_generated_blocks_command(self):
+        for kind, name in self.files():
+            self.assertRegex(self.read(kind, name),
+                             r"[Nn]ever run a command (that )?a `<!-- spec-generated: <command> -->` marker", name)
+
+    def test_no_agent_core_runs_spec_py(self):
+        for name in SPEC_AGENTS:
+            text = self.read("agent", name)
+            self.assertNotIn("scripts/spec.py", text, name)
+            for line in text.splitlines():
+                self.assertNotRegex(line, r"python3?\s[^`]*spec\.py", name)
+
+    def test_the_gate_reads_labels_and_checks_the_merge_by_content(self):
+        text = self.read("agent", "release-engineer")
+        self.assertIn("--json state,body,labels", text)
+        self.assertNotIn("--json state,body`", text)
+        self.assertIn("whatever the diff holds, behavior or not", text)
+        self.assertIn("`git diff --no-renames --ignore-cr-at-eol <merge-base> <head> -- '<spec>'`", text)
+        self.assertIn("No spec impact: <reason>", text)
+
+    def test_land_lints_with_one_checked_command(self):
+        text = self.read("skill", "land")
+        calls = [l.strip() for l in text.splitlines() if l.lstrip().startswith("python3") and "spec.py" in l]
+        self.assertEqual(calls, ["python3 -I ${CLAUDE_PLUGIN_ROOT}/scripts/spec.py --config '<config>' lint"])
+        self.assertIn("*Paths that go into a command*", text)
+
+    def test_spec_merge_takes_a_folded_change_back_out(self):
+        text = self.read("skill", "spec-merge")
+        self.assertIn("git restore --source=<mb> --staged --worktree -- '<the spec folder>'", text)
+        self.assertIn("folded the branch's commits into one", text)
+
+    def test_do_issue_merges_before_review_and_lists_the_heading(self):
+        text = self.read("skill", "do-issue")
+        self.assertIn("A repo's extension may have seven headings: `## Spec`", text)
+        self.assertIn("before step 4's review, run `kit:spec-merge`", text)
+        self.assertIn("--body-file", text)
+
+
 def load_script():
     import importlib.util
     spec = importlib.util.spec_from_file_location("spec_script", SCRIPT)
