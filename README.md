@@ -74,7 +74,7 @@ For a [just-for-you](#just-for-you) setup, use `--scope local` in these commands
 
 Start a session in the consuming repo with `claude --plugin-dir ~/dev/kit/plugins/kit`. For that session only, it replaces the installed kit with this working copy.
 
-That session runs whatever the working copy holds, as you: kit's hook each time a kit agent starts, `scope.sh` each time an agent scopes a diff, and a skill's scripts (`roadmap.sh`, `pdf-check`'s) when it runs them. Its agents and skills also follow the working copy's instructions. So don't review a kit PR you didn't write in a session whose `--plugin-dir` points at that PR's checkout: the PR's code would run as you, and the PR could rewrite the reviewers that judge it. Review it with the released kit (start the session without `--plugin-dir`), or with `--plugin-dir` pointed at a checkout of `main`, not the PR's.
+That session runs whatever the working copy holds, as you: kit's hook each time a kit agent starts, `scope.sh` each time an agent scopes a diff, and a skill's scripts (`roadmap.sh`, `pdf-check`'s, `spec.py`) when it runs them. Its agents and skills also follow the working copy's instructions. So don't review a kit PR you didn't write in a session whose `--plugin-dir` points at that PR's checkout: the PR's code would run as you, and the PR could rewrite the reviewers that judge it. Review it with the released kit (start the session without `--plugin-dir`), or with `--plugin-dir` pointed at a checkout of `main`, not the PR's.
 
 ## Measuring what agents cost
 

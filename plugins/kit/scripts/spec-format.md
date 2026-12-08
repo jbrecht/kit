@@ -2,6 +2,8 @@
 
 A repo that keeps a living spec writes it in this format, so `spec.py` (beside this file) can lint it, check citations of it, and merge a change into it without anyone rewriting files. The repo's config, `.spec.json` (below), names its folders: the current spec, the changes in flight, and their archive. The examples below use `spec/`, `changes/` and `changes/archive/`.
 
+How a repo moves rules from its target spec through changes into the spec, which kit skill does each step, and how to set up CI, is in `spec-flow.md`, beside this file.
+
 ## Spec files
 
 ```markdown
@@ -187,5 +189,5 @@ spec.py gate (--base REF [--new-config] | --files FILE) [--labels CSV] [--pr-bod
 ```
 
 - **`lint`** checks only the format of a change in flight, never whether it still merges: when one change merges, another's `spec-base` can go stale, and that mustn't fail every other PR. `merge --check` answers that for one change.
-- **`gate`** reads the files a PR changes (from `git diff <REF>...HEAD`, or a file listing them). It passes when none is behavior (everything outside the spec, changes and archive folders that `not_behavior` doesn't match), when a `.md` file in the spec folder changed too, or when the PR carries the `label` and its description has a line `No spec impact: <reason>`. A change file alone doesn't pass it: the spec changes in the PR that ships the code. With `--base`, the gate takes its config from the base and reads its folders as plain paths, never through links, so a PR can't loosen the gate that judges it: it needs the config at the repo's top and refuses one that is a link, and a change to the config file, or any link, submodule or path with a `.` or `..` part that the PR adds or changes, always counts as behavior. When the base has no config, it stops unless you pass `--new-config`, for the PR that adds the spec. With `--files`, it trusts the checkout's config, so CI uses `--base`.
+- **`gate`** reads the files a PR changes (from `git diff <REF>...HEAD`, or a file listing them). It passes when none is behavior (everything outside the spec, changes and archive folders that `not_behavior` doesn't match), when a `.md` file in the spec folder changed too, or when the PR carries the `label` and its description has a line `No spec impact: <reason>`. A change file alone doesn't pass it: the spec changes in the PR that ships the code. With `--base`, the gate takes its config from the base and reads its folders as plain paths, never through links, so a PR can't loosen the gate through the config (the workflow that runs the gate is the repo's to guard: `spec-flow.md` › CI): it needs the config at the repo's top and refuses one that is a link, and a change to the config file, or any link, submodule or path with a `.` or `..` part that the PR adds or changes, always counts as behavior. When the base has no config, it stops unless you pass `--new-config`, for the PR that adds the spec. With `--files`, it trusts the checkout's config, so CI uses `--base`.
 - **Exit status:** 0 pass, 1 a check failed or a merge was refused, 2 a usage or config error.
