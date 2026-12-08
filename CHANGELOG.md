@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## v1.10.1
+
+- release-engineer puts a commit from the caller's account into git only once it has checked it (#207). The account is built from reviewers' **Reviewed:** lines, which can quote the branch. The check covers each reviewer's commit, the commit noted for a reviewer that wrote none, a commit a previous gate passed, the commit an answer about a branch that changes how it's reviewed covered, and the commit that added known-limits lines. The SHA must be 7 to 64 hex characters; the gate expands it with `git rev-parse --disambiguate`, which looks only at objects, so a tag or branch named like a short SHA can no longer stand in for it, and uses that full SHA from then on. The commit must be a commit and an ancestor of HEAD. Anything else (a branch or tag name, `HEAD~1`, text with a space or a `-`, a commit off the branch) is a review-coverage gap. Reviewers' short SHAs still work, and `/kit:land` now gives the gate its push record as a full SHA rather than the ref's name. The fixtures' `brief=` may name `{tip}`, which a paid run replaces with the built branch's full SHA.
+
+Extension headings: none change.
+
 ## v1.10.0
 
 - `spec.py`, a new script in the plugin (`scripts/spec.py`), and its format, `scripts/spec-format.md`, for a repo that keeps a living spec (#197, part of #196): spec files whose rules each carry a stable ID (`### BLK-3: <statement>`), and change files that add, modify or remove rules by ID for one issue. `lint` fails on history words ("previously", "for now", "TBD", "we decided" and others), duplicate or reused IDs, malformed rules and text outside a rule; `refs` fails when a test or a PR cites a rule that doesn't exist; `stamp` and `diff` prepare a change for review; `merge` applies a change to the spec and archives it, or writes nothing and lists every conflict; `gate` fails a PR that changes behavior without touching the spec, unless it's labeled `no-spec-impact` with a reason; with `--base` it judges the PR by the base's config, so a PR can't loosen its own gate through the config (the workflow is the repo's to guard, `scripts/spec-flow.md` › CI). A repo configures it in `.spec.json`.

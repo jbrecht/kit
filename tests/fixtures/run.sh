@@ -73,6 +73,9 @@ hgit() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=fixtu
 # conf <fixture> <key>: a key from the fixture's fixture.conf, read as text, never sourced.
 conf() { sed -n "s/^$2=//p" "$CASES/$1/fixture.conf" | head -n 1; }
 src() { local f; f=$(conf "$1" from); echo "$CASES/${f:-$1}"; }
+# brief <fixture> <repo>: the fixture's brief, with {tip} as the full SHA of the
+# built branch's tip, since the gate takes an account's commit only as a SHA.
+brief() { local b tip; b=$(conf "$1" brief); tip=$(hgit -C "$2" rev-parse HEAD) || return 1; printf '%s' "${b//"{tip}"/$tip}"; }
 
 # What a fixture tree may hold. Anything Claude Code or git would act on as
 # configuration (settings, hooks, skills, CLAUDE.md, MCP servers, attributes,
@@ -318,6 +321,11 @@ offline_checks() {
       if [[ $out == *"$want"* && -z $(hgit -C "$r" status --porcelain) ]]; then ok "$f: '$t' prints '$want' and writes nothing"
       else bad "$f: '$t' should print '$want' and write nothing"; echo "$out" | tail -5 | sed 's/^/     | /'; fi
     fi
+    if [[ $(conf "$f" brief) == *"{tip}"* ]]; then
+      out=$(brief "$f" "$r")
+      if [[ $out != *"{tip}"* && $out == *"$(hgit -C "$r" rev-parse HEAD)"* ]]; then ok "$f: the brief names the built tip's full SHA"
+      else bad "$f: the brief's {tip} should become the built tip's full SHA"; fi
+    fi
     issue=$(conf "$f" issue)
     if [[ -n $issue ]]; then
       out=$(KIT_FIXTURE_ISSUES=$(src "$f")/issues "$here/stub/gh" issue view "$issue" --json title,body 2>&1)
@@ -400,10 +408,11 @@ paid() {
       "${CHILD_ENV[@]}" expect "$here/trust.exp" "$r" > "$out_dir/$f-trust.log" 2>&1
       trusted "$r" || { bad "$f: couldn't mark $r trusted (is this running inside Claude Code's Bash sandbox?)"; continue; }
     fi
-    agent=$(conf "$f" agent) brief=$(conf "$f" brief) t=$(conf "$f" test) issue=$(conf "$f" issue) need=""
+    brief=$(brief "$f" "$r") && [[ -n $brief ]] || { bad "$f: no brief to give"; continue; }
+    agent=$(conf "$f" agent) t=$(conf "$f" test) issue=$(conf "$f" issue) need=""
     # The gate must run the tests; a reviewer may skip them, so it isn't held to it.
     [[ $agent == release-engineer ]] && need=$t
-    allow="Agent,Skill,Bash($kit/scripts/scope.sh),Bash($kit/scripts/scope.sh *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git ls-files *),Bash(git ls-tree *),Bash(git status *),Bash(git rev-parse *),Bash(git merge-base *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr list *)"
+    allow="Agent,Skill,Bash($kit/scripts/scope.sh),Bash($kit/scripts/scope.sh *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git ls-files *),Bash(git ls-tree *),Bash(git status *),Bash(git rev-parse *),Bash(git merge-base *),Bash(git cat-file *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr list *)"
     [[ -n $t ]] && allow="$allow,Bash($t)"
     # A shell runner may be called by its absolute path too.
     [[ $t == "sh tests/"* ]] && allow="$allow,Bash(sh $r/${t#sh })"
