@@ -60,7 +60,7 @@ Merge with `git --attr-source=refs/remotes/origin/<base> merge refs/remotes/orig
 python3 -I ${CLAUDE_PLUGIN_ROOT}/scripts/spec.py --config '<config>' lint
 ```
 
-It asks the person for approval in default permission mode. A duplicate ID, or any other problem the merge brought, goes through the same recovery, never an edit to the spec by hand. The recovery's commits count as fixes in step 6.
+It asks the person for approval in default permission mode. A duplicate ID, or any other problem the merge brought, goes through the same recovery, never an edit to the spec by hand. So does a refusal of the branch's archived change after the base merged in, from CI's gate (`spec.py merge refuses it here`) or release-engineer's spec check, even on a later run that finds the base already merged: `lint` doesn't catch a rule the base and this branch's change both modified. The recovery's commits count as fixes in step 6.
 
 Then:
 - **Touched files**: the files both sides changed, those in `git diff --name-only --no-renames --ignore-submodules=none <old-mb> <P0>` and in `git diff --name-only --no-renames --ignore-submodules=none <old-mb> refs/remotes/origin/<base>`, plus every file that conflicted. This is file by file: a conflict in meaning through a file the branch doesn't touch shows only in the fast gate and CI.

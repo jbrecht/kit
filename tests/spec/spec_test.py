@@ -299,6 +299,11 @@ class LintChange(Repo):
         self.expect(1, "lint", has=["hosts/../../escape.md: a new file's name stays inside the spec folder",
                                     "a new file is `- <name>.md: <Title> (<PREFIX>)`"])
 
+    def test_new_file_names_have_no_empty_or_dot_folders(self):
+        self.edit(C42, "## Added\n", "## New files\n- a/./b.md: B (BB)\n- c//d.md: D (DD)\n\n## Added\n")
+        self.expect(1, "lint", has=["a/./b.md: a new file's name has no empty or `.` folder",
+                                    "c//d.md: a new file's name has no empty or `.` folder"])
+
     def test_unreadable_change_is_a_problem_not_a_crash(self):
         with open(self.path("changes/51-bad.md"), "wb") as f:
             f.write(b"# Bad\n\nIssue: #51\n\xff\n")
@@ -842,7 +847,8 @@ class Gate(Repo):
         self.expect(0, "merge", C42)
         git("add", "-A")
         git("commit", "-qm", "merge the change")
-        self.expect(0, "gate", "--base", "main", has=["the spec changed with them"])
+        self.expect(0, "gate", "--base", "main", has=["the spec changed with them",
+                                                     "the spec is the merge base's with 1 archived changes merged in"])
         self.expect(2, "gate", "--base=--output=x", has=["--base takes a ref"])
 
     def git(self, *a):
@@ -853,6 +859,336 @@ class Gate(Repo):
         self.git("add", "-A")
         self.git("commit", "-qm", "base")
         self.git("switch", "-qc", "work")
+
+    def commit(self, msg="x"):
+        self.git("add", "-A")
+        self.git("commit", "-qm", msg)
+
+    HAND = "the spec changed other than through spec.py merge"
+
+    def test_a_hand_edit_to_the_spec_fails(self):
+        self.on_branch()
+        self.write("src/blocks.ts", "export {}\n")
+        self.edit("spec/blocks.md", "takes effect at once", "takes effect within a day")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[self.HAND, "spec/blocks.md:6: differs from the merge base's spec"],
+                    lacks=["gate: pass"])
+
+    def test_a_hand_edit_fails_with_no_behavior_or_with_the_label(self):
+        self.on_branch()
+        self.edit("spec/blocks.md", "takes effect at once", "takes effect within a day")
+        self.write("README.md", "docs\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[self.HAND, "spec/blocks.md:6"], lacks=["gate: pass"])
+        self.write("src/a.ts", "x\n")
+        self.commit()
+        self.write("../body.txt", "No spec impact: a refactor.\n")
+        self.expect(1, "gate", "--base", "main", "--labels", "no-spec-impact", "--pr-body", "../body.txt",
+                    has=[self.HAND], lacks=["gate: pass"])
+
+    def test_a_hand_edit_beside_a_real_merge_fails(self):
+        self.on_branch()
+        self.write("src/blocks.ts", "export {}\n")
+        self.expect(0, "merge", C42)
+        self.edit("spec/blocks.md", "Neither member sees the mark.", "Neither member sees the mark, ever.")
+        self.edit("spec/events.md", "who said yes.", "who said yes or maybe.")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[self.HAND, "spec/blocks.md:12:", "spec/events.md:5:"],
+                    lacks=["gate: pass"])
+
+    def test_a_spec_file_added_or_deleted_by_hand_fails(self):
+        self.on_branch()
+        self.write("spec/extra.md", "# Extra (EXT)\n\n### EXT-1: A rule nobody merged.\n")
+        os.remove(self.path("spec/open-questions.md"))
+        self.write("spec/notes.txt", "x\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[
+            "spec/notes.txt: spec.py merge writes only .md files to the spec"])
+        os.remove(self.path("spec/notes.txt"))
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["spec/extra.md: added, but no archived change makes it",
+                                                     "spec/open-questions.md: deleted, but spec.py merge never deletes"])
+
+    def test_an_archived_change_on_the_base_is_never_edited_or_deleted(self):
+        arch = "changes/archive/2026-11-30-37-profile-privacy.md"
+        self.on_branch()
+        self.edit(arch, "Reason: a bio", "Reason: the bio")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[self.HAND, arch + ": an archived change was edited"])
+        os.remove(self.path(arch))
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[arch + ": an archived change was deleted"])
+        self.git("reset", "-q", "--hard", "main")
+        os.makedirs(self.path("changes/archive/old"))
+        self.git("mv", arch, "changes/archive/old/x.md")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[arch + ": an archived change was deleted"])
+
+    def test_an_archived_change_merge_would_refuse_fails(self):
+        self.on_branch()
+        self.write("src/blocks.ts", "export {}\n")
+        self.expect(0, "merge", "--date", "2026-12-07", C42)
+        self.edit("changes/archive/2026-12-07-42-hosts-see-blocks.md", "<!-- spec-base: bd0e90e7 -->",
+                  "<!-- spec-base: 0000beef -->")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[
+            "changes/archive/2026-12-07-42-hosts-see-blocks.md: spec.py merge refuses it here:",
+            "BLK-3 changed after this change was stamped (base 0000beef"])
+
+    def change(self, n, rule, after=None):
+        self.write("changes/%d-c.md" % n, "# C%d\n\nIssue: #%d\n\n## Added\n### %s\n%s" % (
+            n, n, rule, "<!-- spec-after: %s -->\n" % after if after else ""))
+
+    def test_changes_merged_out_of_name_order_pass(self):
+        self.on_branch()
+        self.write("src/a.ts", "x\n")
+        self.change(50, "BLK-6: A host can hide the list.")
+        self.change(51, "BLK-7: A member can see who blocked them.")
+        self.expect(0, "merge", "--date", "2026-12-07", "changes/51-c.md")
+        self.expect(0, "merge", "--date", "2026-12-07", "changes/50-c.md")
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=[
+            "with 2 archived changes merged in (in the order changes/archive/2026-12-07-51-c.md, "
+            "changes/archive/2026-12-07-50-c.md)", "the spec changed with them"])
+
+    def test_issue_numbers_order_as_numbers(self):
+        self.on_branch()
+        self.write("src/a.ts", "x\n")
+        self.change(9, "BLK-6: A host can hide the list.")
+        self.change(10, "BLK-7: A member can see who blocked them.")
+        self.expect(0, "merge", "--date", "2026-12-07", "changes/9-c.md")
+        self.expect(0, "merge", "--date", "2026-12-07", "changes/10-c.md")
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=["with 2 archived changes merged in\n"])
+
+    def test_past_five_changes_only_name_order_is_tried(self):
+        self.on_branch()
+        self.write("src/a.ts", "x\n")
+        for n in range(50, 56):
+            self.change(n, "BLK-%d: Rule %d." % (n - 44, n))
+        for n in [55] + list(range(50, 55)):
+            self.expect(0, "merge", "--date", "2026-12-07", "changes/%d-c.md" % n)
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["spec/blocks.md:", "the only order the gate tries past 5"])
+
+    def test_generated_block_contents_dont_count(self):
+        self.on_branch()
+        self.edit("spec/events.md", '| attending | boolean, previously "maybe"; no longer null |',
+                  "| attending | boolean |\n| host | text |")
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=["no behavior files changed",
+                                                     "spec/events.md: a generated block's contents changed"])
+        self.write("src/schema.sql", "x\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["spec holds no merged change the gate could confirm"], lacks=[self.HAND])
+        self.expect(0, "merge", C42)
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=["the spec changed with them"])
+
+    def test_a_generated_marker_counts(self):
+        self.on_branch()
+        self.edit("spec/events.md", "<!-- spec-generated: npm run spec:schema -->", "<!-- spec-generated: sh x.sh -->")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[self.HAND, "spec/events.md:17:"])
+        self.git("reset", "-q", "--hard", "main")
+        self.edit("spec/events.md", "<!-- /spec-generated -->\n", "")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[self.HAND, "spec/events.md:"])
+
+    def test_text_after_a_block_that_never_closes_counts(self):
+        self.edit("spec/events.md", "<!-- /spec-generated -->\n", "")
+        self.on_branch()
+        self.write("spec/events.md", self.read("spec/events.md") + "\n### EVT-9: A rule nobody merged.\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[self.HAND, "differs from the merge base's spec"])
+
+    def test_an_archived_change_that_changes_nothing(self):
+        self.write("changes/60-same.md", "# Same\n\nIssue: #60\n\n## Modified\n### BLK-1: A member can block another "
+                   "member.\n<!-- spec-base: 00000000 -->\nBlocking takes effect at once and needs no approval from the "
+                   "blocked member.\n")
+        self.on_branch()
+        self.expect(0, "stamp", "changes/60-same.md")
+        self.expect(0, "merge", "changes/60-same.md")
+        self.write("src/a.ts", "x\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["the archived changes this PR adds change nothing in the spec"])
+
+    def tree_commit(self, path, text):
+        """Commits a file at path with git's plumbing, so a case-insensitive disk can't fold its name."""
+        def out(*a, stdin=None):
+            return subprocess.run(["git"] + list(a), cwd=self.d, input=stdin, capture_output=True, text=True,
+                                  check=True, env=dict(os.environ, **GIT_ENV)).stdout.strip()
+        obj = out("hash-object", "-w", "--stdin", stdin=text)
+        parts = path.split("/")
+        entry = "100644 blob %s\t%s\n" % (obj, parts[-1])
+        for name in reversed(parts[:-1]):
+            entry = "040000 tree %s\t%s\n" % (out("mktree", stdin=entry), name)
+        top = out("mktree", stdin=out("ls-tree", "HEAD") + "\n" + entry)
+        self.git("reset", "-q", "--soft", out("commit-tree", top, "-p", "HEAD", "-m", "plumbing"))
+
+    def test_a_folder_named_like_the_spec_but_for_case_fails(self):
+        self.on_branch()
+        self.tree_commit("Spec/evil.md", "# Evil (EVL)\n\n### EVL-1: A rule nobody merged.\n")
+        self.expect(1, "gate", "--base", "main", has=[
+            self.HAND, "Spec/evil.md: named like a folder of the spec but for case"])
+        self.git("reset", "-q", "--hard", "main")
+        self.tree_commit("changes/Archive/2026-12-07-1-x.md", "# X\n\nIssue: #1\n\n## Removed\n### BLK-1\n")
+        self.expect(1, "gate", "--base", "main", has=["changes/Archive/2026-12-07-1-x.md: named like a folder"])
+
+    def test_spec_files_differing_only_in_case_fail(self):
+        self.on_branch()
+        self.tree_commit("spec/Blocks.md", "# Blocks (BLX)\n\n### BLX-1: x.\n")
+        self.expect(1, "gate", "--base", "main", has=["spec/blocks.md and spec/Blocks.md: names that differ only in case"])
+
+    def test_a_file_where_the_spec_folder_goes_fails(self):
+        self.write(".spec.json", '{"spec": "docs/spec", "changes": "changes"}')
+        os.makedirs(self.path("docs"))
+        shutil.move(self.path("spec"), self.path("docs/spec"))
+        self.on_branch()
+        shutil.rmtree(self.path("docs"))
+        self.write("docs", "x\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["docs: a file where a folder of the spec goes"])
+
+    def test_a_base_that_moved_the_spec_needs_merging_in(self):
+        self.on_branch()
+        self.write("src/a.ts", "x\n")
+        self.commit()
+        self.git("switch", "-q", "main")
+        self.write(".spec.json", '{"spec": "spec", "changes": "changes", "archive": "changes/done"}')
+        shutil.move(self.path("changes/archive"), self.path("changes/done"))
+        self.commit()
+        self.git("switch", "-q", "work")
+        self.expect(2, "gate", "--base", "main", has=["main has moved the spec's folders since this branch left it"])
+
+    def test_paths_from_the_pr_are_printed_escaped(self):
+        self.on_branch()
+        self.write("src/a\n::error::x.ts", "x\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["  src/a\\x0a::error::x.ts"], lacks=["\n::error::"])
+
+    def test_a_path_starting_with_two_colons_is_escaped(self):
+        self.on_branch()
+        self.write("::warning::forged", "x\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["  \\x3a:warning::forged"], lacks=["  ::warning"])
+
+    def test_lint_and_refs_print_paths_escaped(self):
+        self.write("changes/a\n::error::x.md", "")
+        self.expect(1, "lint", has=["changes/a\\x0a::error::x.md:1: empty change"], lacks=["\n::error::"])
+        self.write("tests/b\n::error::y.js", "BLK-99\n")
+        self.expect(1, "refs", has=["tests/b\\x0a::error::y.js:1: BLK-99"], lacks=["\n::error::"])
+
+    def test_no_merge_base_stops_the_gate(self):
+        self.on_branch()
+        config = self.read(".spec.json")
+        self.git("switch", "-q", "--orphan", "alone")
+        self.write(".spec.json", config)
+        self.commit("alone")
+        self.expect(2, "gate", "--base", "main", has=["no commit in common: merge main in first"])
+
+    def test_too_many_archived_changes(self):
+        self.on_branch()
+        for n in range(101):
+            self.write("changes/archive/2026-12-07-%d-x.md" % (n + 100), "# X\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["101 archived changes in one PR; the gate replays at most 100"])
+
+    def test_a_spec_file_too_large_or_not_utf8(self):
+        self.on_branch()
+        self.write("spec/blocks.md", self.read("spec/blocks.md") + "x" * (5 * 1024 * 1024))
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["spec/blocks.md: larger than 5242880 bytes"])
+        self.git("reset", "-q", "--hard", "main")
+        with open(self.path("spec/blocks.md"), "ab") as f:
+            f.write(b"\xff\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["spec/blocks.md: not UTF-8"])
+
+    def test_a_spec_file_name_that_isnt_utf8(self):
+        self.on_branch()
+        def out(*a, stdin=None):
+            return subprocess.run(["git"] + list(a), cwd=self.d, input=stdin, capture_output=True,
+                                  check=True, env=dict(os.environ, **GIT_ENV)).stdout.strip()
+        obj = out("hash-object", "-w", "--stdin", stdin=b"# X (XX)\n")
+        spec = out("mktree", stdin=out("ls-tree", "HEAD:spec") + b"\n100644 blob " + obj + b"\t\xff.md\n")
+        rows = [r for r in out("ls-tree", "HEAD").split(b"\n") if not r.endswith(b"\tspec")]
+        top = out("mktree", stdin=b"\n".join(rows) + b"\n040000 tree " + spec + b"\tspec\n")
+        self.git("reset", "-q", "--soft", out("commit-tree", top, "-p", "HEAD", "-m", "odd").decode())
+        self.expect(1, "gate", "--base", "main", has=["spec/\\udcff.md: a name that isn't UTF-8"])
+
+    def test_a_folder_named_like_the_spec_by_case_folding(self):
+        self.on_branch()
+        self.tree_commit("\u017fpec/evil.md", "# Evil (EVL)\n\n### EVL-1: A rule nobody merged.\n")
+        self.expect(1, "gate", "--base", "main", has=["\u017fpec/evil.md: named like a folder of the spec"])
+
+    def test_other_files_in_the_archive_are_behavior_and_spec_deletions_pass(self):
+        self.write("changes/archive/.gitkeep", "")
+        self.write("spec/diagram.png", "x" * (6 * 1024 * 1024))
+        self.on_branch()
+        os.remove(self.path("changes/archive/.gitkeep"))
+        self.write("changes/archive/x.test.js", "x\n")
+        self.write("changes/y.ts", "x\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["  changes/archive/.gitkeep", "  changes/archive/x.test.js",
+                                                     "  changes/y.ts"], lacks=[self.HAND])
+        os.remove(self.path("spec/diagram.png"))
+        self.expect(0, "merge", C42)
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=["the spec changed with them"])
+
+    def test_a_submodule_already_in_the_spec_folder_locks_nothing_out(self):
+        self.git("init", "-q", "-b", "main")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.d, capture_output=True, text=True).stdout.strip()
+        self.git("update-index", "--add", "--cacheinfo", "160000,%s,spec/vendor" % head)
+        self.git("commit", "-qm", "gitlink")
+        self.git("switch", "-qc", "work")
+        self.write("src/a.ts", "x\n")
+        self.expect(0, "merge", C42)
+        self.git("add", "src", "changes", "spec/blocks.md")
+        self.git("commit", "-qm", "merge")
+        changed = subprocess.run(["git", "diff", "--name-only", "main", "HEAD"], cwd=self.d, capture_output=True,
+                                 text=True).stdout.split()
+        self.assertNotIn("spec/vendor", changed)
+        self.expect(0, "gate", "--base", "main", has=["the spec changed with them"])
+
+    def test_names_differing_only_in_case_on_the_base_lock_nothing_out(self):
+        self.git("init", "-q", "-b", "main")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.d, input="x\n", capture_output=True,
+                              text=True).stdout.strip()
+        for name in ("spec/A.png", "spec/a.png"):
+            self.git("update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, name))
+        self.git("commit", "-qm", "two pictures")
+        self.git("switch", "-qc", "work")
+        self.write("src/a.ts", "x\n")
+        self.expect(0, "merge", C42)
+        self.git("add", "src", "changes", "spec/blocks.md")
+        self.git("commit", "-qm", "merge")
+        self.expect(0, "gate", "--base", "main", has=["the spec changed with them"])
+
+    def test_the_generated_block_line_stays_quiet(self):
+        self.write("changes/60-host.md", "# Co-hosts\n\nIssue: #60\n\n## Modified\n"
+                   "### EVT-2: An event has one host and any number of co-hosts.\n<!-- spec-base: 00000000 -->\n")
+        self.on_branch()
+        self.expect(0, "stamp", "changes/60-host.md")
+        self.expect(0, "merge", "changes/60-host.md")
+        self.write("src/a.ts", "x\n")
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=["the spec changed with them"],
+                    lacks=["a generated block's contents changed"])
+
+    def test_old_style_log_commands_are_escaped(self):
+        self.on_branch()
+        self.write("src/##[warning]x.ts", "x\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=["  src/#\\x23[warning]x.ts"], lacks=["##[warning]"])
+
+    def test_files_mode_says_it_cant_check_the_spec(self):
+        self.gate(0, ["src/a.ts", "spec/blocks.md"], has=["--files can't check how the spec changed"])
 
     def test_a_rename_out_of_code_counts_both_sides(self):
         self.write("src/old.ts", "export const a = 1;\nexport const b = 2;\n")
