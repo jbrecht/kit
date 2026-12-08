@@ -36,7 +36,7 @@ Facts the code already states, such as the database schema, are generated into t
 <!-- /spec-generated -->
 ```
 
-The opening marker names the command that writes the block. Lint skips what's between the markers, and a change can't add, modify or remove anything in it. The repo's CI runs the command and fails when the block changes.
+The opening marker names the command that writes the block. Lint skips what's between the markers, and a change can't add, modify or remove anything in it. The repo's CI runs the command and fails when the block changes. `spec.py gate` doesn't check what's between the markers, only the markers themselves, so that job is what guards a block's contents.
 
 ### Citing a rule
 
@@ -75,7 +75,7 @@ Reason: <one line: why the rule goes>
 - **Modified** rules are written out whole, heading and body, as they will read once merged. The ID can't change. A change to the statement alone is still the whole rule.
 - **Removed** rules give the ID and a one-line `Reason:`. The reason stays in the archived change; a reason worth keeping longer goes in a decision record.
 - **`spec-base`** is a short hash of the rule as it stood when the change was written. `spec.py stamp <change>` writes it on every Modified and Removed rule. The merge checks it, so a change can't silently overwrite a rule that another merged change has changed since. Run `stamp` again only after reconciling the two.
-- **A new spec file** comes from a `## New files` section, before `## Added`, with one line per file: `- visibility.md: Visibility (VIS)`. The merge creates each file with its title line before adding the rules.
+- **A new spec file** comes from a `## New files` section, before `## Added`, with one line per file: `- visibility.md: Visibility (VIS)`. The name is a path inside the spec folder with no empty, `.` or `..` folder. The merge creates each file with its title line before adding the rules.
 - `spec.py diff <change>` prints each Modified and Removed rule's current text beside the change, for review.
 
 ## Merging
@@ -189,5 +189,14 @@ spec.py gate (--base REF [--new-config] | --files FILE) [--labels CSV] [--pr-bod
 ```
 
 - **`lint`** checks only the format of a change in flight, never whether it still merges: when one change merges, another's `spec-base` can go stale, and that mustn't fail every other PR. `merge --check` answers that for one change.
-- **`gate`** reads the files a PR changes (from `git diff <REF>...HEAD`, or a file listing them). It passes when none is behavior (everything outside the spec, changes and archive folders that `not_behavior` doesn't match), when a `.md` file in the spec folder changed too, or when the PR carries the `label` and its description has a line `No spec impact: <reason>`. A change file alone doesn't pass it: the spec changes in the PR that ships the code. With `--base`, the gate takes its config from the base and reads its folders as plain paths, never through links, so a PR can't loosen the gate through the config (the workflow that runs the gate is the repo's to guard: `spec-flow.md` › CI): it needs the config at the repo's top and refuses one that is a link, and a change to the config file, or any link, submodule or path with a `.` or `..` part that the PR adds or changes, always counts as behavior. When the base has no config, it stops unless you pass `--new-config`, for the PR that adds the spec. With `--files`, it trusts the checkout's config, so CI uses `--base`.
+- **`gate`** reads the files a PR changes (from `git diff` between HEAD and its merge base with `<REF>`, or a file listing them). It passes when none is behavior (everything outside the spec folder, other than a `.md` file in the changes or archive folder, that `not_behavior` doesn't match), when the PR merged a change into the spec, or when the PR carries the `label` and its description has a line `No spec impact: <reason>`. A change file alone doesn't pass it: the spec changes in the PR that ships the code. With `--base`, the gate takes its config from the base and reads its folders as plain paths, never through links, so a PR can't loosen the gate through the config (the workflow that runs the gate is the repo's to guard: `spec-flow.md` › CI): it needs the config at the repo's top and refuses one that is a link, and a change to the config file, or any link, submodule or path with a `.` or `..` part that the PR adds or changes, always counts as behavior. It stops when the base has moved the spec or archive folder since the merge base, or the two have more than one merge base: merge the base in first.
+  - **The spec changes only through merges.** With `--base`, whatever the diff holds, behavior or not, the gate reads the merge base's spec and archive and HEAD's spec from git, never from the checkout, and fails, naming each file, unless:
+    - the archive only gained `.md` files: an archived change the merge base has is never edited, deleted or moved. The replay ignores its other files, which count as behavior, as they do in the changes folder;
+    - merging the archived changes the PR adds into the merge base's spec, with every check `merge` makes, gives HEAD's spec `.md` files exactly. The changes go in name order: date, then issue number. When that order doesn't match and the PR adds two to five, the gate tries every order, since any order that matches is one `merge` could have run. What's between a generated block's markers doesn't count; the markers do;
+    - nothing else was added to or changed in the spec folder, the merged changes changed the spec, and HEAD's spec lints clean;
+    - no path the PR changes is named like the spec or archive folder but for case or Unicode form, and no name the PR adds or changes there differs from another there only that way, since a Mac's disk would fold those names into the spec; each `.md` file there is a regular file under 5 MB with a UTF-8 name and text, and the PR adds at most 100 archived changes.
+
+    It names each spec file whose generated blocks' contents changed, which only the repo's regenerate job checks.
+
+    Here, "the PR merged a change" means it added an archived change and the replay matched; a spec edit inside a generated block alone doesn't count. An edit `merge` can't make fails, label or not (`spec-flow.md` › CI says what to do). When the base has no config, the gate stops unless you pass `--new-config`, for the PR that adds the spec; that PR's spec isn't replayed, and the next PR's is. With `--files`, it trusts the checkout's config and can't replay, so any `.md` change in the spec folder passes a behavior change; CI uses `--base`.
 - **Exit status:** 0 pass, 1 a check failed or a merge was refused, 2 a usage or config error.

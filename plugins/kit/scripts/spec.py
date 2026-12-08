@@ -8,8 +8,9 @@
   spec.py [--config FILE] diff CHANGE          each rule the change touches, now and after
   spec.py [--config FILE] merge [--check] [--date YYYY-MM-DD] CHANGE
                                                apply a change to the spec and archive it
-  spec.py [--config FILE] gate (--base REF | --files FILE) [--labels CSV] [--pr-body FILE]
-                                               a PR that changes behavior touches the spec
+  spec.py [--config FILE] gate (--base REF [--new-config] | --files FILE) [--labels CSV] [--pr-body FILE]
+                                               a PR that changes behavior merges a change into the spec,
+                                               and with --base, the spec changes only through merges
 
 Exit status: 0 pass, 1 a check failed or a merge was refused, 2 a usage or config error.
 Run it with python3 -I. It needs Python 3.9 or later and nothing outside the standard library.
@@ -27,6 +28,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 PREFIX = r"[A-Z][A-Z0-9]{1,5}"
 TITLE_RE = re.compile(r"^# (\S.*?) \((" + PREFIX + r")\)$")
@@ -45,6 +47,9 @@ REASON_RE = re.compile(r"^Reason: \S")
 HEX8_RE = re.compile(r"^[0-9a-f]{8}$")
 NO_IMPACT_RE = re.compile(r"^[ \t]*No spec impact:[ \t]*(\S.*)$", re.IGNORECASE | re.MULTILINE)
 MAX_READ = 5 * 1024 * 1024
+MAX_ADDED = 100      # archived changes one PR may add
+MAX_ORDERS = 5       # up to this many, the gate tries every order
+ARCHIVE_NAME_RE = re.compile(r"^([0-9]{4}-[0-9]{2}-[0-9]{2})-([1-9][0-9]{0,9})-")
 SECTIONS = ("New files", "Added", "Modified", "Removed")
 BANNED = ["previously", "formerly", "used to", "no longer", "for now", "for the time being",
           "at the moment", "TBD", "TODO", "we decided"]
@@ -368,8 +373,11 @@ class SpecFile:
 class Spec:
     """Every spec file, every archived change, and the IDs they hold."""
 
-    def __init__(self, cfg, files=None):
+    def __init__(self, cfg, files=None, archive=None):
+        """files: {path: text} instead of the spec folder on disk; archive: {path: Change} instead of the
+        archive on disk. The gate passes both, so it never reads the PR's checkout."""
         self.cfg = cfg
+        self.archive = archive
         self.problems = []   # (rel, line, message)
         if files is None:
             files = {}
@@ -395,7 +403,7 @@ class Spec:
                     self.problems.append((f.rel, r.start + 1, "%s is also at %s:%d" % (r.id, g.rel, r0.start + 1)))
                 else:
                     self.rules[r.id] = (f, r)
-        self.archived = load_archive(cfg, self.problems)
+        self.archived = load_archive(cfg, self.problems, archive)
         for rid, (f, r) in self.rules.items():
             how = self.archived.get(rid)
             if how and how[0] == "Removed":
@@ -424,16 +432,19 @@ class Spec:
         return nums
 
 
-def load_archive(cfg, problems):
-    """Each ID an archived change added, modified or removed: id -> (section, archive file)."""
+def load_archive(cfg, problems, archive=None):
+    """Each ID an archived change added, modified or removed: id -> (section, archive file).
+    archive: {path: Change}, already parsed; without it, the archive on disk."""
+    if archive is None:
+        archive = {}
+        for p in md_files(cfg.archive, cfg, problems):
+            try:
+                archive[p] = Change(cfg, p, read_text(p))
+            except (OSError, UnicodeDecodeError) as e:
+                problems.append((cfg.rel(p), 0, "can't read: %s" % e))
     out = {}
-    for p in md_files(cfg.archive, cfg, problems):
-        try:
-            ch = Change(cfg, p, read_text(p))
-        except (OSError, UnicodeDecodeError) as e:
-            problems.append((cfg.rel(p), 0, "can't read: %s" % e))
-            continue
-        for e in ch.entries:
+    for p in archive:
+        for e in archive[p].entries:
             if out.get(e.id, ("",))[0] != "Removed":
                 out[e.id] = (e.section, cfg.rel(p))
     return out
@@ -598,6 +609,8 @@ class Change:
         for name, _, prefix, i in self.new_files:
             if ".." in name.split("/") or name.startswith("/"):
                 self.err(i, "%s: a new file's name stays inside the spec folder" % name)
+            elif "." in name.split("/") or "" in name.split("/"):
+                self.err(i, "%s: a new file's name has no empty or `.` folder" % name)
             if name.lower() in names:
                 self.err(i, "%s is listed twice (names are compared without case)" % name)
             names.add(name.lower())
@@ -632,7 +645,7 @@ def load_change(cfg, arg):
 
 def report(problems):
     for rel, ln, msg in problems:
-        print("%s:%d: %s" % (rel, ln, msg) if ln else "%s: %s" % (rel, msg))
+        print(shown("%s:%d: %s" % (rel, ln, msg) if ln else "%s: %s" % (rel, msg)))
 
 
 # ---------------------------------------------------------------- commands
@@ -704,20 +717,20 @@ def cmd_refs(cfg, args):
     for path, label in targets:
         if os.path.islink(path) or not os.path.isfile(path):
             if path in named:
-                print("%s: can't read: not a regular file" % label)
+                print(shown("%s: can't read: not a regular file" % label))
                 bad += 1
             continue
         try:
             with open(path, "rb") as f:
                 data = f.read(MAX_READ)
         except OSError as e:
-            print("%s: can't read: %s" % (label, e))
+            print(shown("%s: can't read: %s" % (label, e)))
             bad += 1
             continue
         if b"\0" in data[:8192]:
             continue
         files += 1
-        shown = label if label == "PR body" else os.path.relpath(path)
+        where = label if label == "PR body" else os.path.relpath(path)
         for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
             for pre, num, _ in cites(line):
                 if pre not in prefixes:
@@ -726,7 +739,7 @@ def cmd_refs(cfg, args):
                 rid = "%s-%s" % (pre, num)
                 if rid not in known:
                     bad += 1
-                    print("%s:%d: %s, %s" % (shown, n, rid, spec.why_missing(rid)))
+                    print(shown("%s:%d: %s, %s" % (where, n, rid, spec.why_missing(rid))))
     print("refs: %d citations in %d files: %s" % (total, files, "%d unknown" % bad if bad else "all exist"))
     return 1 if bad else 0
 
@@ -845,26 +858,62 @@ def write(path, lines_or_text):
     os.replace(write_temp(path, text), path)
 
 
-def cmd_merge(cfg, args):
-    ch = load_change(cfg, args.change)
-    spec = Spec(cfg)
+def fold(p):
+    """A path as a Mac's disk compares it: case and Unicode form ignored."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", p).casefold())
+
+
+class DiskView:
+    """merge's view of the spec folder: the disk, links resolved."""
+    archive_needed = False
+
+    def resolve(self, p):
+        return os.path.realpath(p)
+
+    def lexists(self, p):
+        return os.path.lexists(p)
+
+    def not_a_folder(self, p):
+        return (os.path.lexists(p) and not os.path.isdir(p)) or os.path.islink(p)
+
+
+class TreeView:
+    """The gate's view of the spec folder: the paths of a git tree, never the disk, compared as a Mac
+    compares them, so the replay refuses whatever merge would refuse on a case-insensitive disk."""
+    archive_needed = True
+
+    def __init__(self, paths):
+        self.files, self.dirs = set(), set()
+        for p in paths:
+            self.files.add(fold(p))
+            d = os.path.dirname(p)
+            while d and d != os.path.dirname(d):
+                self.dirs.add(fold(d))
+                d = os.path.dirname(d)
+
+    def resolve(self, p):
+        return os.path.normpath(p)
+
+    def lexists(self, p):
+        return fold(p) in self.files or fold(p) in self.dirs
+
+    def not_a_folder(self, p):
+        return fold(p) in self.files
+
+
+def plan_merge(cfg, spec, ch, view, extra=()):
+    """What merging ch into spec writes: (refusals, {path: text} for each file it touches). Writes nothing.
+    extra: refusals the caller found, listed after the change's own."""
+    if view.archive_needed and spec.archive is None:
+        raise RuntimeError("plan_merge on a tree needs the spec's archive in memory")
     fails = []
     if spec.problems:
         fails += ["the spec doesn't lint clean before the merge:"]
         fails += ["  %s:%d: %s" % (rel, ln, msg) if ln else "  %s: %s" % (rel, msg) for rel, ln, msg in spec.problems]
     fails += ["line %d: %s" % (ln, msg) for ln, msg, _ in ch.errors]
-    date = args.date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    try:
-        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
-            raise ValueError
-        datetime.date(int(date[:4]), int(date[5:7]), int(date[8:]))
-    except ValueError:
-        die("--date is a real date, YYYY-MM-DD")
-    dest = os.path.join(cfg.archive, "%s-%s" % (date, os.path.basename(ch.path)))
-    if os.path.exists(dest):
-        fails.append("%s already exists" % cfg.rel(dest))
+    fails += list(extra)
     if ch.errors or spec.problems:
-        return refuse(ch, fails)
+        return fails, {}
 
     # Plan every edit on copies of the files, checking as we go.
     chunks = {f.path: chunks_of(f) for f in spec.files}
@@ -872,16 +921,16 @@ def cmd_merge(cfg, args):
     created = []
     new_names = [n[0] for n in ch.new_files]
     for name, title, prefix, _ in ch.new_files:
-        target = os.path.realpath(os.path.join(cfg.spec, name))
+        target = view.resolve(os.path.join(cfg.spec, name))
         if not under(target, cfg.spec):
             fails.append("%s: leads outside %s" % (name, cfg.rel(cfg.spec)))
-        elif os.path.lexists(os.path.join(cfg.spec, name)):
+        elif view.lexists(os.path.join(cfg.spec, name)):
             fails.append("%s (New files): %s already exists" % (name, cfg.rel(os.path.join(cfg.spec, name))))
         elif prefix in file_of or prefix in spec.prefixes:
             fails.append("%s (New files): prefix %s is taken" % (name, prefix))
-        elif blocked_path(cfg.spec, name, new_names):
+        elif blocked_path(cfg.spec, name, new_names, view):
             fails.append("%s (New files): %s is a file, not a folder" % (
-                name, blocked_path(cfg.spec, name, new_names)))
+                name, blocked_path(cfg.spec, name, new_names, view)))
         else:
             p = os.path.join(cfg.spec, name)
             chunks[p] = [Chunk(["# %s (%s)" % (title, prefix), ""])]
@@ -970,15 +1019,33 @@ def cmd_merge(cfg, args):
         touched.add(p)
 
     if fails:
-        return refuse(ch, fails)
+        return fails, {}
 
     # Lint the result as a whole before writing any of it.
     result = {p: render(cs) for p, cs in chunks.items()}
-    after = Spec(cfg, files=result)
+    after = Spec(cfg, files=result, archive=spec.archive)
     if after.problems:
-        return refuse(ch, ["the merged spec doesn't lint clean:"] +
-                      ["  %s:%d: %s" % (rel, ln, msg) for rel, ln, msg in after.problems])
-    changed = sorted(touched)
+        return (["the merged spec doesn't lint clean:"] +
+                ["  %s:%d: %s" % (rel, ln, msg) for rel, ln, msg in after.problems]), {}
+    return [], {p: result[p] for p in sorted(touched)}
+
+
+def cmd_merge(cfg, args):
+    ch = load_change(cfg, args.change)
+    spec = Spec(cfg)
+    date = args.date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    try:
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+            raise ValueError
+        datetime.date(int(date[:4]), int(date[5:7]), int(date[8:]))
+    except ValueError:
+        die("--date is a real date, YYYY-MM-DD")
+    dest = os.path.join(cfg.archive, "%s-%s" % (date, os.path.basename(ch.path)))
+    extra = ["%s already exists" % cfg.rel(dest)] if os.path.exists(dest) else []
+    fails, result = plan_merge(cfg, spec, ch, DiskView(), extra)
+    if fails:
+        return refuse(ch, fails)
+    changed = sorted(result)
     if args.check:
         print("%s: would merge (%s); nothing written" % (ch.rel, summary(ch)))
         for p in changed:
@@ -1005,13 +1072,12 @@ def cmd_merge(cfg, args):
     return 0
 
 
-def blocked_path(spec_dir, name, new_names):
-    """The first folder on name's path that is a file on disk or another new file, or None."""
+def blocked_path(spec_dir, name, new_names, view):
+    """The first folder on name's path that is a file in view or another new file, or None."""
     parts = name.split("/")[:-1]
     for i in range(1, len(parts) + 1):
         sub = "/".join(parts[:i])
-        p = os.path.join(spec_dir, sub)
-        if sub.lower() in [n.lower() for n in new_names] or (os.path.lexists(p) and not os.path.isdir(p)) or os.path.islink(p):
+        if sub.lower() in [n.lower() for n in new_names] or view.not_a_folder(os.path.join(spec_dir, sub)):
             return sub
     return None
 
@@ -1039,31 +1105,274 @@ def refuse(ch, fails):
     return 1
 
 
+def shown(s):
+    """s with each control, format or undecodable character escaped, and a leading `::` and any `##[` too:
+    paths and lines come from the PR, and a CI log reads those as commands."""
+    s = "".join(c if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp") else
+                "\\x%02x" % ord(c) if ord(c) < 256 else "\\u%04x" % ord(c) for c in s)
+    s = s.replace("##[", "#\\x23[")
+    lead = len(s) - len(s.lstrip())
+    return s[:lead] + "\\x3a" + s[lead + 1:] if s[lead:].startswith("::") else s
+
+
+def under_rel(p, d):
+    return p == d or p.startswith(d + "/")
+
+
+def shape(text):
+    """A spec file as the gate compares it: (line number, kind, text) per line, except that what lies between
+    a generated block's markers counts as one placeholder. A block that never closes isn't one."""
+    lines = split_lines(text)
+    kinds, _, open_gen = classify(lines)
+    out, masking = [], False
+    for i, (kind, _, _) in enumerate(kinds):
+        if masking:
+            if lines[i].strip() == GEN_CLOSE:
+                masking = False
+                out.append((i + 1, "line", lines[i]))
+            continue
+        out.append((i + 1, "line", lines[i]))
+        if kind == "genopen" and i != open_gen:
+            out.append((i + 1, "generated", ""))
+            masking = True
+    return out
+
+
+def generated(text):
+    """What lies between the markers of each generated block that closes, the part shape() leaves out."""
+    lines = split_lines(text)
+    kinds, _, open_gen = classify(lines)
+    return [ln for i, (ln, (kind, _, _)) in enumerate(zip(lines, kinds))
+            if kind == "gen" and ln.strip() != GEN_CLOSE and (open_gen is None or i < open_gen)]
+
+
+def first_difference(want, got):
+    """None when two shapes match, else the line of got (from 1) where they first part."""
+    a, b = [x[1:] for x in want], [x[1:] for x in got]
+    if a == b:
+        return None
+    for i in range(min(len(a), len(b))):
+        if a[i] != b[i]:
+            return got[i][0]
+    return got[len(a)][0] if len(b) > len(a) else (got[-1][0] + 1 if got else 1)
+
+
+def archive_order(path):
+    m = ARCHIVE_NAME_RE.match(os.path.basename(path))
+    return (0, m.group(1), int(m.group(2)), path) if m else (1, "", 0, path)
+
+
+def git_tree(git, commit):
+    """(path, mode, object, size) for each file of a commit's tree, read from git, never the checkout."""
+    r = git("ls-tree", "-r", "-l", "-z", "--full-tree", commit)
+    if r.returncode != 0:
+        die("git ls-tree %s failed: %s" % (commit, r.stderr.decode(errors="replace").strip()))
+    out = []
+    for rec in r.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if rec:
+            meta, path = rec.split("\t", 1)
+            mode, _, obj, size = meta.split()
+            out.append((path, mode, obj, int(size) if size.isdigit() else -1))
+    return out
+
+
+def git_blobs(git, objs):
+    """{object: bytes}, read with one `git cat-file --batch`, which runs no filters."""
+    objs = sorted(set(objs))
+    if not objs:
+        return {}
+    r = git("cat-file", "--batch", stdin=("\n".join(objs) + "\n").encode())
+    if r.returncode != 0:
+        die("git cat-file failed: %s" % r.stderr.decode(errors="replace").strip())
+    data, pos, out = r.stdout, 0, {}
+    for o in objs:
+        nl = data.index(b"\n", pos)
+        head = data[pos:nl].decode(errors="replace").split()
+        if len(head) != 3 or head[1] != "blob":
+            die("git cat-file: %s isn't a blob" % o)
+        n = int(head[2])
+        out[o] = data[nl + 1:nl + 1 + n]
+        pos = nl + 2 + n
+    return out
+
+
+def check_history(cfg, git, mb, head, raw):
+    """Problems with how the PR changed the spec and the archive, how many archived changes it adds, the order
+    they matched in when not name order, and the spec files whose generated blocks' contents changed.
+    The spec must be the merge base's with those changes merged in some order (name order first), and the
+    archive must only gain .md files. raw: (status, path) for each file the diff of mb and head lists."""
+    top = cfg.base
+    spec_rel = os.path.relpath(cfg.spec, top).replace(os.sep, "/")
+    arch_rel = os.path.relpath(cfg.archive, top).replace(os.sep, "/")
+    problems, added, touched = [], [], False
+    for status, path in raw:
+        f = fold(path)
+        if any(d.startswith(path + "/") or path == d for d in (spec_rel, arch_rel)):
+            problems.append("%s: a file where a folder of the spec goes" % path)
+        elif under_rel(path, arch_rel):
+            touched = True
+            if not path.endswith(".md"):
+                pass   # spec.py reads only .md files, here and on disk
+            elif status != "A":
+                problems.append("%s: an archived change was %s; the archive only gains files" % (
+                    path, {"M": "edited", "D": "deleted", "T": "replaced"}.get(status, "changed")))
+            else:
+                added.append(path)
+        elif under_rel(path, spec_rel):
+            touched = True
+            if not path.endswith(".md") and status != "D":
+                problems.append("%s: spec.py merge writes only .md files to the spec" % path)
+        elif any(under_rel(f, fold(d)) or fold(d).startswith(f + "/") for d in (spec_rel, arch_rel)):
+            problems.append("%s: named like a folder of the spec but for case or Unicode form, which a Mac's "
+                            "disk ignores" % path)
+    if not touched or problems:
+        return problems, 0, None, []
+    if len(added) > MAX_ADDED:
+        return ["%d archived changes in one PR; the gate replays at most %d" % (len(added), MAX_ADDED)], 0, None, []
+
+    mb_tree, head_tree = git_tree(git, mb), git_tree(git, head)
+    mb_spec = [e for e in mb_tree if under_rel(e[0], spec_rel)]
+    mb_arch = [e for e in mb_tree if under_rel(e[0], arch_rel) and e[0].endswith(".md")]
+    head_spec = [e for e in head_tree if under_rel(e[0], spec_rel)]
+    new = set(added)
+    head_arch = [e for e in head_tree if e[0] in new]
+    md = lambda entries: [e for e in entries if e[0].endswith(".md")]
+    changed, seen = {path for _, path in raw}, {}
+    for path, mode, obj, size in head_spec + [e for e in head_tree if under_rel(e[0], arch_rel)]:
+        if fold(path) in seen and (path in changed or seen[fold(path)] in changed):
+            problems.append("%s and %s: names that differ only in case or Unicode form" % (seen[fold(path)], path))
+        seen[fold(path)] = path
+    for path, mode, obj, size in md(mb_spec) + mb_arch + md(head_spec) + head_arch:
+        if mode not in ("100644", "100755") or any(p in ("", ".", "..") for p in path.split("/")):
+            problems.append("%s: not a regular file at a plain path" % path)
+        elif size > MAX_READ:
+            problems.append("%s: larger than %d bytes" % (path, MAX_READ))
+        elif any("\udc80" <= c <= "\udcff" for c in path):
+            problems.append("%s: a name that isn't UTF-8" % path)
+    if problems:
+        return sorted(set(problems)), 0, None, []
+
+    blobs = git_blobs(git, [e[2] for e in md(mb_spec) + mb_arch + md(head_spec) + head_arch])
+
+    def texts(entries):
+        out = {}
+        for path, _, obj, _ in entries:
+            try:
+                out[top + "/" + path] = blobs[obj].decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            except UnicodeDecodeError:
+                problems.append("%s: not UTF-8" % path)
+        return out
+    base_files, head_files = texts(md(mb_spec)), texts(md(head_spec))
+    base_archive = {p: Change(cfg, p, t) for p, t in texts(mb_arch).items()}
+    changes = sorted(((p, Change(cfg, p, t)) for p, t in texts(head_arch).items()), key=lambda x: archive_order(x[0]))
+    if problems:
+        return problems, 0, None, []
+
+    def differences(want, got):
+        out = []
+        for p in sorted(set(want) | set(got)):
+            if p not in want:
+                out.append("%s: added, but no archived change makes it" % cfg.rel(p))
+            elif p not in got:
+                out.append("%s: deleted, but spec.py merge never deletes a spec file" % cfg.rel(p))
+            else:
+                ln = first_difference(shape(want[p]), shape(got[p]))
+                if ln:
+                    out.append("%s:%d: differs from the merge base's spec with the archived changes merged in"
+                               % (cfg.rel(p), ln))
+        return out
+
+    def step(state, item):
+        files, archive, paths = state
+        path, ch = item
+        fails, out = plan_merge(cfg, Spec(cfg, files=files, archive=archive), ch, TreeView(paths))
+        if fails:
+            return None, fails
+        files, archive = dict(files), dict(archive)
+        files.update(out)
+        archive[path] = ch
+        return (files, archive, paths | frozenset(out)), None
+
+    start = (base_files, base_archive, frozenset(top + "/" + e[0] for e in mb_spec))
+    state, refused = start, None
+    for item in changes:
+        state, fails = step(state, item)
+        if fails:
+            refused = ["%s: spec.py merge refuses it here:" % cfg.rel(item[0])] + ["  " + f for f in fails]
+            break
+    found, order = (state, None) if not refused and not differences(state[0], head_files) else (None, None)
+
+    def search(state, rest):
+        if not rest:
+            return (state, []) if not differences(state[0], head_files) else None
+        for i, item in enumerate(rest):
+            nxt, fails = step(state, item)
+            if not fails:
+                r = search(nxt, rest[:i] + rest[i + 1:])
+                if r:
+                    return r[0], [item[0]] + r[1]
+        return None
+    if not found and 2 <= len(changes) <= MAX_ORDERS:
+        r = search(start, changes)
+        if r:
+            found, order = r[0], r[1]
+    if not found:
+        problems += refused or differences(state[0], head_files)
+        if len(changes) > 1:
+            problems.append("(replayed in name order%s)" % (
+                "; no other order matches either" if len(changes) <= MAX_ORDERS else
+                ", the only order the gate tries past %d changes" % MAX_ORDERS))
+        return problems, 0, None, []
+    if changes and not differences(base_files, found[0]):
+        return ["the archived changes this PR adds change nothing in the spec"], 0, None, []
+    after = Spec(cfg, files=head_files, archive=found[1])
+    if after.problems:
+        return ["the PR's spec doesn't lint clean:"] + [
+            "  %s:%d: %s" % (rel, ln, msg) if ln else "  %s: %s" % (rel, msg) for rel, ln, msg in after.problems], 0, None, []
+    regenerated = [cfg.rel(p) for p in sorted(head_files) if generated(head_files[p]) != generated(found[0][p])]
+    return [], len(changes), order and [cfg.rel(p) for p in order], regenerated
+
+
 def cmd_gate(cfg, args):
-    links = set()
+    links, raw = set(), []
+    history, merged, order, regenerated, replayed = [], 0, None, [], False
     if args.base:
         if args.base.startswith("-"):
             die("--base takes a ref, not %r" % args.base)
 
-        def git(*a):
-            return subprocess.run(["git", "-C", cfg.base] + list(a), capture_output=True)
+        def git(*a, stdin=None):
+            return subprocess.run(["git", "--no-replace-objects", "-C", cfg.base] + list(a), input=stdin,
+                                  capture_output=True)
 
-        if git("rev-parse", "--verify", "--quiet", args.base + "^{commit}").returncode != 0:
+        def commit(rev):
+            r = git("rev-parse", "--verify", "--quiet", rev + "^{commit}")
+            return r.stdout.decode().strip() if r.returncode == 0 else None
+
+        base, head = commit(args.base), commit("HEAD")
+        if not base:
             die("%s isn't a commit here" % args.base)
+        if not head:
+            die("HEAD isn't a commit")
+        mbs = git("merge-base", "--all", base, head).stdout.decode().split()
+        if len(mbs) != 1:
+            die("this branch and %s have %s: merge %s in first" % (
+                args.base, "more than one merge base" if mbs else "no commit in common", args.base))
+        mb = mbs[0]
         out = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "--no-relative",
-                  "%s...HEAD" % args.base, "--")
+                  mb, head, "--")
         if out.returncode != 0:
             die("git diff against %s failed: %s" % (args.base, out.stderr.decode(errors="replace").strip()))
         top = os.path.realpath(git("rev-parse", "--show-toplevel").stdout.decode().strip())
         if top != cfg.base:
             die("gate --base needs the config at the repo's top (%s), not in %s" % (top, cfg.base))
-        fields = out.stdout.decode("utf-8", "replace").split("\0")
+        fields = out.stdout.decode("utf-8", "surrogateescape").split("\0")
         files = []
         for meta, path in zip(fields[0::2], fields[1::2]):
             p = top + "/" + path   # as git names it: never normalized, so `..` can't fold into the spec
             files.append(p)
-            modes = meta.lstrip(":").split()[:2]
-            if any(m not in ("100644", "100755", "000000") for m in modes) or \
+            parts = meta.lstrip(":").split()
+            raw.append((parts[-1] if parts else "", path))
+            if any(m not in ("100644", "100755", "000000") for m in parts[:2]) or \
                     any(part in ("", ".", "..") for part in path.split("/")):
                 links.add(p)   # a link, a submodule or an odd path: behavior, whatever its name
         # The rules come from the base: a PR can't loosen the gate that judges it, with an edit or a link.
@@ -1072,16 +1381,28 @@ def cmd_gate(cfg, args):
             die("%s is a symlink: the gate reads its config from %s, and a link could point it elsewhere"
                 % (args.config, args.base))
         rel = os.path.relpath(config, top).replace(os.sep, "/")
-        if git("cat-file", "-e", "%s:%s" % (args.base, rel)).returncode == 0:
-            shown = git("cat-file", "blob", "%s:%s" % (args.base, rel))
+
+        def config_at(c):
+            blob = git("cat-file", "blob", "%s:%s" % (c, rel))
+            if blob.returncode != 0:
+                return None
             try:
-                if shown.returncode != 0:
-                    raise ConfigError(shown.stderr.decode(errors="replace").strip())
-                cfg = Config(config, text=shown.stdout.decode("utf-8"), resolve=False)
+                return Config(config, text=blob.stdout.decode("utf-8"), resolve=False)
             except (ConfigError, UnicodeDecodeError) as e:
-                die("%s's %s: %s" % (args.base, rel, e))
+                die("%s's %s: %s" % (args.base if c == base else "the merge base", rel, e))
+        if git("cat-file", "-e", "%s:%s" % (base, rel)).returncode == 0:
+            cfg = config_at(base)
+            if cfg is None:
+                die("can't read %s's %s" % (args.base, rel))
+            then = config_at(mb)
+            if then is None or (then.spec, then.archive) != (cfg.spec, cfg.archive):
+                die("%s has moved the spec's folders since this branch left it: merge %s in first"
+                    % (args.base, args.base))
+            replayed = True
+            history, merged, order, regenerated = check_history(cfg, git, mb, head, raw)
         elif args.new_config:
-            print("gate: %s has no %s; using this branch's (--new-config)" % (args.base, rel))
+            print("gate: %s has no %s; using this branch's (--new-config). How the spec changes is checked "
+                  "from the next PR on." % (args.base, rel))
             try:
                 cfg = Config(config, resolve=False)
             except ConfigError as e:
@@ -1114,24 +1435,46 @@ def cmd_gate(cfg, args):
             if a.endswith(".md"):
                 spec_touched = True
             continue
-        if under(a, cfg.changes) or under(a, cfg.archive):
+        if (under(a, cfg.changes) or under(a, cfg.archive)) and a.endswith(".md"):
             continue
         if any(rx.match(rel) for rx in cfg.not_behavior):
             continue
         behavior.append(rel)
+    if history:
+        print("gate: fail, the spec changed other than through spec.py merge:")
+        for h in history[:40]:
+            print("  " + shown(h))
+        if len(history) > 40:
+            print("  …and %d more" % (len(history) - 40))
+        print("The spec changes only when spec.py merge merges an issue's change, and an archived change is never "
+              "edited or deleted. spec-flow.md › CI says what to do when merge can't make the edit.")
+    elif merged:
+        print("gate: the spec is the merge base's with %d archived changes merged in%s" % (
+            merged, " (in the order %s)" % ", ".join(shown(o) for o in order) if order else ""))
+    for rel in regenerated:
+        print("gate: %s: a generated block's contents changed, which only the job that regenerates them checks"
+              % shown(rel))
+    if not args.base and spec_touched:
+        print("gate: --files can't check how the spec changed; CI runs gate --base")
+    rc = 1 if history else 0
+    spec_ok = merged > 0 if replayed else spec_touched
     if not behavior:
-        print("gate: pass, no behavior files changed")
-        return 0
-    if spec_touched:
+        if not rc:
+            print("gate: pass, no behavior files changed")
+        return rc
+    if spec_ok:
         print("gate: pass, %d behavior files changed and the spec changed with them" % len(behavior))
-        return 0
+        return rc
     m = NO_IMPACT_RE.search(body)
     if cfg.label in labels and m:
-        print("gate: pass, labeled %s: %s" % (cfg.label, m.group(1).strip()))
-        return 0
-    print("gate: fail, %d behavior files changed and %s didn't:" % (len(behavior), cfg.rel(cfg.spec)))
+        if not rc:
+            print("gate: pass, labeled %s: %s" % (cfg.label, shown(m.group(1).strip())))
+        return rc
+    print("gate: fail, %d behavior files changed and %s:" % (
+        len(behavior), "%s holds no merged change the gate could confirm" % cfg.rel(cfg.spec) if replayed
+        else "%s didn't" % cfg.rel(cfg.spec)))
     for rel in behavior[:20]:
-        print("  " + rel)
+        print("  " + shown(rel))
     if len(behavior) > 20:
         print("  …and %d more" % (len(behavior) - 20))
     if cfg.label in labels:

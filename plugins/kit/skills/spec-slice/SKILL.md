@@ -71,6 +71,6 @@ Only in the main thread, only what the person approved, with their answers folde
 
 Each plugin script call here (`roadmap.sh set` and each blocked-by link, `spec.py stamp` and `lint`) asks the person for approval in default permission mode: say how many before you file.
 
-The slice ships as one PR of change files and the target's edit, and it changes no behavior. The CI gate passes it when the target matches the config's `not_behavior`, as any `.md` file does by default; the changes folder never counts as behavior. Its description says `Part of #51, #52, #53`, never `Fixes`, and names issues, not rule IDs, which aren't in the spec yet and would fail the CI's `refs` check: each issue closes when the PR that ships its code merges its change. Push and open the PR only when the person asks.
+The slice ships as one PR of change files and the target's edit, and it changes no behavior. The CI gate passes it when the target matches the config's `not_behavior`, as any `.md` file does by default; a change file never counts as behavior. Its description says `Part of #51, #52, #53`, never `Fixes`, and names issues, not rule IDs, which aren't in the spec yet and would fail the CI's `refs` check: each issue closes when the PR that ships its code merges its change. Push and open the PR only when the person asks.
 
 End with one line: "Filed #51 #52 #53 (Status Todo, Priority empty for you to set); change files and the target's edit committed on <branch>. Run `/kit:do-issue <N>` on each, in order."
