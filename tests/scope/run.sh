@@ -402,5 +402,20 @@ for f in "$KIT"/plugins/kit/agents/*.md; do
   ok_if "$a says one command per Bash call" grep -qE '[Oo]ne command per Bash call.*`&&`, `\|\|` or `;`' "$f"
 done
 
+# release-engineer puts a commit the caller's account names into a command
+# only as hex, expanded among objects (never refs) to a full SHA that is a
+# commit on the branch: the account can quote the branch.
+f=$KIT/plugins/kit/agents/release-engineer.md
+ok_if "release-engineer takes an account's commit only as hex" grep -qF 'the SHA itself must be 7 to 64 characters, each `0`-`9` or `a`-`f`. Anything else never goes into a command' "$f"
+ok_if "  ...expanded among objects only, to exactly one full SHA" grep -qF 'goes into one command only, `git rev-parse --disambiguate=<it>`, which looks it up among objects and never among refs' "$f"
+ok_if "  ...used in place of the text given" grep -qF 'use that full SHA, never the text you were given, in every command after' "$f"
+ok_if "  ...confirmed as a commit on the branch" grep -qF '`git cat-file -t <full SHA>` must print `commit`, and `git merge-base --is-ancestor <full SHA> HEAD` must exit 0' "$f"
+ok_if "  ...and a failure is a review-coverage gap" grep -qF 'Report a commit that fails any of these as a review-coverage gap' "$f"
+for w in "For each reviewer's commit \`S\`, checked as above and written as its full SHA" 'check it as above, then that it' 'A passes the check above'; do
+  ok_if "  ...and step 7 applies it: $w" grep -qF "$w" "$f"
+done
+ok_if "  ...and kit:land gives its push record as a full SHA" grep -qF 'given as the full SHA `git rev-parse refs/kit/pushed/<head>` prints, never the ref'"'"'s name' "$KIT/plugins/kit/skills/land/SKILL.md"
+ok_if "  ...and no account commit reaches git cat-file -e unchecked" eval "! grep -nE 'cat-file -e (S|A)\\b' '$f'"
+
 echo "$((n - fails))/$n passed"
 [[ $fails -eq 0 ]]

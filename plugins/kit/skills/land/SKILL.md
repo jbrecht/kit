@@ -94,7 +94,7 @@ Commit each fix on its own, naming the comment's author, with no closing keyword
 **The gate.** Re-run `kit:release-engineer` when step 3 found touched files or work beyond git's own merge, step 4 or 5 made a fix, step 2 found any commit after the record (merges included: only the gate's rule tells a clean merge from one that changed something), or step 2 found no record. Otherwise the fast gate is the check: say so. Run `git fetch origin` first, then brief the gate as `kit:do-issue` step 5 says, with:
 - the issues: the PR body's `Fixes` and `Part of` lines, checked against the PR's `closingIssuesReferences` and the branch name, with any mismatch named (it goes in step 7's summary too);
 - the criteria the PR body says remain, labelled as the PR body's, not a decision of the person's: pass as deferred only what the person says in this session;
-- the record from step 2, as a commit a previous gate passed, marked as yours (none on step 2's last case);
+- the record from step 2, as a commit a previous gate passed, given as the full SHA `git rev-parse refs/kit/pushed/<head>` prints, never the ref's name, marked as yours (none on step 2's last case);
 - the merge commit, and whether it's a merge of the base;
 - when the base keeps a spec, the PR's number, so the gate reads its labels and body, and `kit:spec-merge`'s report for each change step 3's recovery merged again;
 - which reviewers the person chose for the changes after the record, and when (the question above, in this session), the reviewers that ran during landing with their **Reviewed:** lines, and the re-runs the person declined;
