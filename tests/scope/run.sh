@@ -417,6 +417,34 @@ done
 ok_if "  ...and kit:land gives its push record as a full SHA" grep -qF 'given as the full SHA `git rev-parse refs/kit/pushed/<head>` prints, never the ref'"'"'s name' "$KIT/plugins/kit/skills/land/SKILL.md"
 ok_if "  ...and no account commit reaches git cat-file -e unchecked" eval "! grep -nE 'cat-file -e (S|A)\\b' '$f'"
 
+# kit:review's check, the gate and kit:land put branch-chosen file names into
+# commands only when they pass a safe set: git prints a name with ' or $ bare.
+r=$KIT/plugins/kit/skills/review/SKILL.md
+l=$KIT/plugins/kit/skills/land/SKILL.md
+ok_if "kit:review's check has a name rule with a safe set" grep -qF 'A name goes into a command only when it'"'"'s ASCII letters, digits, `.`, `_`, `-` and `/`, doesn'"'"'t start with `/` or `-`, and has no empty, `.` or `..` segment' "$r"
+ok_if "  ...a name that fails never goes into a command and is unshowable" grep -qF 'A name that fails never goes into a command, here or after' "$r"
+ok_if "  ...a double-quoted name fails" grep -qF 'A name git printed in double quotes fails.' "$r"
+ok_if "  ...a CLAUDE.md under one is read by object ID" grep -qF 'is read by object ID, which needs no name: `git cat-file -p <oid>`' "$r"
+ok_if "  ...a target under one is still listed when the branch changes it" grep -qF 'with no `--` and no path, and list it when a line either prints is its name' "$r"
+ok_if "  ...and the person is told why it can't be shown" grep -qF 'Nor can a path whose name fails the name rule' "$r"
+ok_if "  ...no name reaches git show or check-attr unquoted" eval "! grep -nE 'git show <mb>:<path>|check-attr -a -- <path>|no-renames <mb> -- <path>' '$r'"
+ok_if "  ...by its full ID, from listings that don't shorten it" grep -qF 'Each ID must be exactly 40 characters of `0`-`9` and `a`-`f` (64 in a SHA-256 repo)' "$r"
+ok_if "  ...both raw listings print full IDs" test "$(grep -oF 'git diff --raw --no-abbrev --no-renames' "$r" | wc -l | tr -d ' ')" = 2
+ok_if "  ...an untracked one isn't read" grep -qF 'An untracked one, which step 4 lists, has no ID: don'"'"'t read it' "$r"
+ok_if "  ...nor staged by its name" grep -qF 'One whose name fails the name rule can'"'"'t be staged by path here' "$r"
+ok_if "  ...no name reaches git cat-file -e unquoted" eval "! grep -nE 'cat-file -e <mb>:<path>|cat-file -e HEAD:<path>' '$r'"
+ok_if "kit:review never reads an import outside the repo" grep -qF 'Never read an import or link target outside the repo, or one reached through another link, with Read or any command' "$r"
+ok_if "  ...nor a CLAUDE.md that's a link, other than by the link rule" grep -qF 'with a mode other than `120000` (one with mode `120000` is read only by the link rule below)' "$r"
+ok_if "release-engineer applies the name rule to F" grep -qF 'Its name rule holds for you too: a name in F that fails it never goes into any command of yours.' "$f"
+ok_if "  ...and a name that fails is a gap" grep -qF 'So is a path whose name fails `kit:review`'"'"'s name rule, one git printed in double quotes included' "$f"
+ok_if "  ...not only a double-quoted one" eval "! grep -nF 'So is a path git printed in double quotes, since' '$f'"
+ok_if "kit:land applies the name rule" grep -qF 'That section'"'"'s name rule holds throughout: a name that fails it never goes into `git show`' "$l"
+ok_if "  ...to the ignored files it lists too" grep -qF 'or as unshowable when its name fails the name rule, and ask before going on' "$l"
+ok_if "  ...and no name reaches git show unquoted" eval "! grep -nE 'git show <P0>:<path>|source=<P0> -a -- <path>|<P0> -- <path>' '$l'"
+ok_if "  ...reads a CLAUDE.md or link under one by its full ID" grep -qF 'Read a `CLAUDE.md`, `CLAUDE.local.md` or link under one by its full object ID' "$l"
+ok_if "  ...from a listing that prints full IDs" grep -qF 'git diff --raw --no-abbrev --no-renames 4b825dc642cb6eb9a060e54bf8d69288fbee4904 <P0> -- <P>' "$l"
+ok_if "kit:review checks an absolute import against the repo's top with its /" grep -qF 'an absolute path that isn'"'"'t the repo'"'"'s top and doesn'"'"'t start with the repo'"'"'s top followed by `/`' "$r"
+
 # release-engineer puts an issue or PR number into gh only as digits: the
 # branch name, a commit message or the brief can carry anything.
 ok_if "release-engineer takes an issue or PR number only as digits" grep -qF 'Any issue or PR number, wherever it came from, is text, so it goes into a command only as digits' "$f"
