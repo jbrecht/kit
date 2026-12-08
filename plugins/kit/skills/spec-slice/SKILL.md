@@ -26,7 +26,7 @@ Run `git rev-parse --show-toplevel`; `<top>` below is the path it prints. Read `
 
 **Paths that go into a command.** `<config>` and a change's path come from the branch's files (`.claude/kit/skills/do-issue.md`, the config, the changes folder), so check them before you write them into a command, and stop, saying which, if one fails: `<top>` holds no `'` and no control character; the `Config:` path, when the heading has one, and each folder value in the config are relative paths of letters, digits, `.`, `_`, `-` and `/` only, with no `..` part, and the `Config:` path ends in `.json`; and a change's name is `<N>-<slug>.md` exactly, `<N>` a number with no leading zero and `<slug>` lowercase letters, digits and `-`, starting with a letter or digit. Put each path in single quotes, as the commands below do.
 
-Find the section the person named in the target. If the name matches more than one section, or none, ask. A section that's too big to propose in one go (more than about eight issues) is sliced in parts: say so, and propose the first part.
+Find the section the person named in the target. A section is any Markdown heading in a target file, at any level, found by its text without its `#` marks, ignoring case. It runs from that heading to the next heading of the same or a higher level, or to the end of the file, so it takes its subheadings with it. A `#` line inside a code block isn't a heading. When the target is a folder, each `.md` file in it, at any depth, is also a section, found by its file name (with or without `.md`) or its title (its first level-1 `# ` heading), and it runs the whole file. If the name matches more than one section, or none, ask, listing the candidates with their files. A section that's too big to propose in one go (more than about eight issues) is sliced in parts: say so, and propose the first part.
 
 ## 2. Read
 
@@ -47,7 +47,7 @@ Give each issue:
 Then:
 - **Questions.** A point the target leaves undecided, or says two ways, isn't written as a rule. Put it to the person as a numbered question. One that stays open becomes an `OQ` rule added to the open-questions file in the change of the issue it blocks.
 - **Contradictions.** A part of the section that the current spec contradicts, said plainly, with the rule: the slice's change modifies or removes that rule only if the person agrees.
-- **The deletion.** The section's removal from the target, as a diff. A part of the section you didn't slice (an open question, a part an open issue covers) stays in the target, and the diff shows it staying.
+- **The deletion.** The section's removal from the target, as a diff: from its heading up to where step 1 says it ends, or, for a section that's a file, the whole file. A part of the section you didn't slice (an open question, a part an open issue covers) stays in the target, and the diff shows it staying, under the headings above it, so a later slice can still name it.
 - **For the owner.** When the person isn't the repo's owner, mark the issues "for <owner>": the owner approves new issues (`kit:roadmap`'s "Who decides what"), so step 4 hands them over as drafts and files nothing.
 - **The writes.** How many writes filing will take: for each issue, its creation, its blocked-by links and its place on the board. Past about 20, say so first: they're paced a second apart.
 

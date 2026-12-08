@@ -6,11 +6,13 @@ A repo built mostly by coding agents has one big risk: an agent acting on a rule
 
 A rule passes through three layers:
 
-1. **The target spec**: what the product aims to be, written up front. It's aspirational: nobody builds from it directly or reads it as true. It's used up over time: as a section is sliced into issues, that section leaves the target.
+1. **The target spec**: what the product aims to be, written up front, as free-form Markdown in one file or a folder of files, outside the spec and changes folders. It has no rule format: `spec.py` never reads it, so nothing lints it. It's aspirational: nobody builds from it directly or reads it as true. It's used up over time: as a section is sliced into issues, that section leaves the target.
 2. **A change**: one issue's slice of the target, written as a delta against the current spec (rules added, modified, removed, by ID). It lives in the changes folder while the work is in flight, and it's what the person reviews before code is built.
 3. **The current spec**: the as-built truth. A change merges into it only in the PR that ships its code, and is then archived. An issue closed for any other reason (won't fix, duplicate) leaves the spec untouched.
 
-Beside them:
+**A section of the target**, what `/kit:spec-slice <section>` names, is any heading in a target file, at any level, found by its text, ignoring case. It runs from that heading to the next heading of the same or a higher level, or to the end of the file, so it takes its subheadings with it. A `#` line inside a code block isn't a heading. When the target is a folder, each `.md` file in it, at any depth, is also a section, found by its file name or its title (its first level-1 `# ` heading), and it runs the whole file. A name that matches more than one section, or none, makes `kit:spec-slice` ask which one.
+
+Beside the three layers:
 - **Decision records** hold the why. They're background, never a source of behavior.
 - **The guideline** the repo cites for all this, such as umami-app's G19, "The spec says what is true now." Each repo states its own; kit's skills cite it by the name the repo gives it.
 
@@ -36,7 +38,7 @@ Beside them:
 2. **The spec folder**, with at least one spec file and the open-questions file. Run `spec.py lint` until it's clean.
 3. **The switch.** A `## Spec` heading in `.claude/kit/skills/do-issue.md`. Without it, kit's spec skills stop, and `kit:do-issue` and the agents don't apply the spec. The reviewers and the ship gate read it, and the config, from the base, so a branch can't turn its own checks off: the PR that adds the heading gets no spec checks, and the next one does. The agents cite its `Guideline:` line, so their own extensions need nothing for the spec. It holds four lines:
    - `Config:` the config's path from the repo's top, only when it isn't `.spec.json`. The CI below needs `.spec.json` at the top: `gate --base` refuses a config anywhere else.
-   - `Target:` the target spec, a file or folder.
+   - `Target:` the target spec, a Markdown file or a folder of them (*Three layers* says what a section of it is).
    - `Background only:` decision records, notes and anything else that explains why and is never a source of behavior.
    - `Guideline:` the rule the repo cites, and where it's written.
 4. **Optional skill extensions**: `.claude/kit/skills/spec-audit.md` with `## Code map`, which code makes each spec file's rules true; and `## Notes` in any of the four skills' extensions.
@@ -160,7 +162,7 @@ jobs:
 /.claude/kit/skills/do-issue.md  @<owner>
 ```
 
-and turn on "Require review from Code Owners" in the branch's protection. With one maintainer, who is also the author of the PRs their agents open, GitHub can't take their own approval, so a PR that touches these files needs a deliberate bypass to merge: that's the point. kit's release-engineer flags such a PR at the ship gate, and says when the base's `CODEOWNERS` leaves one of these paths unprotected. The `## Spec` switch is on the list because a PR that removes it turns off every agent's spec check for the PRs after it, though not CI's.
+and turn on review from code owners in the base branch's *Code owner review* ruleset (*Branch protection*, below). Set up as that section says, only a PR that touches one of these files then waits for review; the rest merge once their checks pass. With one maintainer, who is also the author of the PRs their agents open, GitHub can't take their own approval, so a PR that touches these files needs a deliberate bypass to merge: that's the point. The bypass skips that ruleset only, never the `Spec` check, which has a ruleset of its own. kit's release-engineer flags such a PR at the ship gate, and says when the base's `CODEOWNERS` leaves one of these paths unprotected. The `## Spec` switch is on the list because a PR that removes it turns off every agent's spec check for the PRs after it, though not CI's.
 
 It can't stop a branch from reading the key. On `pull_request`, a branch pushed to the repo runs its own workflows, with the repo's secrets, before anyone reviews it, so anyone who can push a branch here can read `KIT_DEPLOY_KEY`. That's why the key is read-only and one per repo: remove it from kit and make a new one when someone with push access leaves, or when a branch's workflow looks wrong.
 
@@ -179,7 +181,16 @@ Merging it then takes a bypass of the failing check, which skips every rule the 
 
 ### Branch protection
 
-On the base branch: require the `Spec` check, and the job that regenerates the spec's generated blocks (setup step 7), with GitHub Actions as their expected source so a commit status posted by hand can't stand in for them, require branches to be up to date before merging (so `lint` runs on top of whatever merged first, and catches two PRs that each add the same ID), and require review from code owners, with approval of the most recent push, so an approval doesn't carry over to commits pushed after it.
+Protect the base branch with two rulesets (Settings › Rules › Rulesets), not one. A bypass skips every rule in its ruleset, or, under classic branch protection, every rule on the branch. Kept apart, the bypass a code-owned PR needs can't skip the `Spec` check.
+
+- **Spec gate**, with nothing on its bypass list. Require the `Spec` check, and the job that regenerates the spec's generated blocks (setup step 7), each with GitHub Actions as its expected source, so a commit status posted by hand can't stand in for it. Require branches to be up to date before merging, so `lint` runs on top of whatever merged first and catches two PRs that each add the same ID. Block force pushes, and restrict deletions.
+- **Code owner review.** Require a pull request, with review from code owners and 0 required approvals. Add the repository admin role to its bypass list, for pull requests only, so a code-owned PR merges past it on purpose, through its PR, never by a direct push.
+
+With 0 required approvals and last-push approval off (below), only a PR that touches a code-owned file (*What the config can't protect*, above) waits for review. Every other PR merges once its required checks pass.
+
+Leave "Require approval of the most recent reviewable push" off. It needs an approval from someone other than whoever pushed last, on every PR, whatever files it touches, even with 0 required approvals, so it makes every merge wait for a second person: with one maintainer, every PR would need a bypass.
+
+A PR that has to merge with `Spec` failing (*When `merge` can't make the edit*, *Checking a fork's PR by hand*) can't while Spec gate allows no bypass. Once you've made the checks those sections give, add the repository admin role to Spec gate's bypass list, for pull requests only, merge that PR, and take the entry off straight away.
 
 ## umami-app's extensions, as an example
 
