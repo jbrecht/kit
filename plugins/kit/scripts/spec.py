@@ -59,9 +59,12 @@ RENAME_RE = re.compile(r"^- " + _FILE + r": rename section " + _NAME + r" to " +
 ADD_SECTION_RE = re.compile(r"^- " + _FILE + r": add section " + _NAME +
                             r" (?:at the (start|end)|after " + _RID + r"|after section " + _NAME + r")$")
 MOVE_RE = re.compile(r"^- " + _RID + r": move (?:after " + _RID + r"|to the (start|end) of section " + _NAME + r")$")
+MOVE_FILE_RE = re.compile(r"^- " + _FILE + r": move to " + _FILE + r"$")
+DELETE_RE = re.compile(r"^- " + _FILE + r": delete$")
 TITLE_NAME_RE = re.compile(r"^(\S.*?) \((" + PREFIX + r")\)$")
 RESTRUCTURE_FORMS = ("a restructure line is `- <file>: retitle …`, `- <file>: add section …`, "
-                     "`- <file>: rename section …` or `- <ID>: move …`, as spec-format.md › Change files gives them")
+                     "`- <file>: rename section …`, `- <ID>: move …`, `- <file>: move to <path>` or "
+                     "`- <file>: delete`, as spec-format.md › Change files gives them")
 MAX_NAME = 60   # a heading is a label: behavior goes in a rule
 NAME_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp", "Co")
 # Unicode's default-ignorable code points outside those categories, which render as nothing: letters, marks and
@@ -391,9 +394,10 @@ class SpecFile:
 class Spec:
     """Every spec file, every archived change, and the IDs they hold."""
 
-    def __init__(self, cfg, files=None, archive=None):
+    def __init__(self, cfg, files=None, archive=None, extra_prefixes=()):
         """files: {path: text} instead of the spec folder on disk; archive: {path: Change} instead of the
-        archive on disk. The gate passes both, so it never reads the PR's checkout."""
+        archive on disk. The gate passes both, so it never reads the PR's checkout. extra_prefixes: prefixes
+        that count as taken though no file or archived change holds them (a file the merge deletes)."""
         self.cfg = cfg
         self.archive = archive
         self.problems = []   # (rel, line, message)
@@ -426,7 +430,7 @@ class Spec:
             how = self.archived.get(rid)
             if how and how[0] == "Removed":
                 self.problems.append((f.rel, r.start + 1, "%s was removed by %s; IDs are never reused" % (rid, how[1])))
-        self.prefixes = set(self.by_prefix) | {i.split("-")[0] for i in self.archived}
+        self.prefixes = set(self.by_prefix) | {i.split("-")[0] for i in self.archived} | set(extra_prefixes)
         # A rule that cites a rule that doesn't exist.
         for f in self.files:
             for r in f.rules:
@@ -480,9 +484,10 @@ class Entry:
 
 
 class Op:
-    """One `## Restructure` line. kind: retitle, rename, add or move. target: a file's name in the spec folder,
-    or for a move a rule ID. names: retitle and rename (old, new); add (new,). place, for add and move:
-    ("start",), ("end",), ("after", ID), ("section start", name) or ("section end", name)."""
+    """One `## Restructure` line. kind: retitle, rename, add, move (a rule), move file or delete. target: a
+    file's name in the spec folder, or for a move a rule ID. names: retitle and rename (old, new); add (new,);
+    move file (new path,). place, for add and move: ("start",), ("end",), ("after", ID), ("section start",
+    name) or ("section end", name)."""
 
     def __init__(self, kind, at, target, names=(), place=None):
         self.kind, self.at, self.target, self.names, self.place = kind, at, target, names, place
@@ -678,15 +683,30 @@ class Change:
         """The checks a restructure line passes on its own, before merge holds it against the spec."""
         removed = {e.id for e in self.entries if e.section == "Removed"}
         moved = {}
+        fate = {}       # a file a line moved or deleted -> (line, what became of it)
+        landed = {}     # fold of a move's new path -> line
+        new_files = {fold(n[0]): n[0] for n in self.new_files}
+        oq = fold(cfg.open_questions)
         for op in self.restructure:
             i, who = op.at, op.label()
+            paths = [op.target] + list(op.names) if op.kind == "move file" else [op.target]
             if op.kind != "move":
-                parts = op.target.split("/")
-                if ".." in parts or "." in parts or "" in parts:
-                    self.err(i, "%s: a file's name stays inside the spec folder, with no empty, `.` or `..` "
-                                "folder" % who)
+                for path in paths:
+                    parts = path.split("/")
+                    if ".." in parts or "." in parts or "" in parts:
+                        self.err(i, "%s: a file's name stays inside the spec folder, with no empty, `.` or `..` "
+                                    "folder" % who)
+                if op.target in fate:
+                    ln, what = fate[op.target]
+                    self.err(i, "%s: %s %s on line %d%s" % (
+                        who, op.target, what, ln + 1,
+                        ": a file moves or is deleted once in a change" if op.kind in ("move file", "delete")
+                        else "; name it by its new path" if what.startswith("moves") else ""))
+            if op.kind in ("move file", "delete"):
+                self.check_file_op(cfg, op, fate, landed, new_files, oq)
             new = op.names[-1:] if op.kind in ("retitle", "rename", "add") else ()
-            named = list(op.names) + ([op.place[1]] if op.place and op.place[0].startswith("section") else [])
+            named = (list(op.names) if op.kind != "move file" else []) + (
+                [op.place[1]] if op.place and op.place[0].startswith("section") else [])
             for name in named:
                 why = name_problem(name)
                 if why:
@@ -731,6 +751,35 @@ class Change:
                     self.err(i, "%s: %s is in another file: a rule moves only within its file; to another, "
                                 "remove it and add it with a new ID" % (who, op.place[1]))
 
+    def check_file_op(self, cfg, op, fate, landed, new_files, oq):
+        """A `move to` or `delete` line's own checks, against the lines above it and the change's New files."""
+        i, who, f = op.at, op.label(), op.target
+        if fold(f) in landed:
+            self.err(i, "%s: %s is where line %d moves a file: a file moves or is deleted once in a change; "
+                        "do the rest in another change" % (who, f, landed[fold(f)] + 1))
+        if fold(f) == oq:
+            self.err(i, "%s: the open questions file stays where the config names it" % who)
+        if fold(f) in new_files:
+            self.err(i, "%s: %s is a new file in this change: give it the name you want under `## New files`"
+                        % (who, f))
+        if op.kind == "delete":
+            fate.setdefault(f, (i, "is deleted"))
+            return
+        new = op.names[0]
+        fate.setdefault(f, (i, "moves to %s" % new))
+        if new == f:
+            self.err(i, "%s: the new path is the old one" % who)
+        elif fold(new) == fold(f):
+            self.err(i, "%s: %s differs from %s only in case or Unicode form, which a Mac's disk can't tell "
+                        "apart: move it to another name in this change and back in another" % (who, new, f))
+        if fold(new) == oq:
+            self.err(i, "%s: %s is the open questions file's name" % (who, new))
+        if fold(new) in new_files:
+            self.err(i, "%s: %s is also a new file under `## New files`" % (who, new_files[fold(new)]))
+        if fold(new) in landed:
+            self.err(i, "%s: line %d moves a file to %s too" % (who, landed[fold(new)] + 1, new))
+        landed.setdefault(fold(new), i)
+
 
 def parse_op(line, i):
     m = RETITLE_RE.match(line)
@@ -748,6 +797,12 @@ def parse_op(line, i):
     if m:
         place = ("after", m.group(2)) if m.group(2) else ("section %s" % m.group(3), m.group(4))
         return Op("move", i, m.group(1), (), place)
+    m = MOVE_FILE_RE.match(line)
+    if m:
+        return Op("move file", i, m.group(1), (m.group(2),))
+    m = DELETE_RE.match(line)
+    if m:
+        return Op("delete", i, m.group(1))
     return None
 
 
@@ -937,12 +992,18 @@ def cmd_diff(cfg, args):
                 print(shown(ln))
         print()
     if ch.restructure:
-        fails, result = plan_merge(cfg, spec, ch, DiskView())
+        fails, result = plan_merge(cfg, spec, ch, DiskView(cfg.spec))
         if fails:
             print(shown("??? %s: the merge would refuse it:" % ch.rel))
             for f in fails:
                 print("  " + shown(f.rstrip()))
             return 1
+        moves = file_moves(cfg, ch)
+        final, back = dict(moves), {new: old for old, new in moves if new}
+        for old, new in moves:
+            print(shown("%s %s (Restructure)" % (cfg.rel(old), "moves to %s" % cfg.rel(new) if new else "is deleted")))
+        if moves:
+            print()
         paths = []
         for op in ch.restructure:
             if op.kind == "move":
@@ -951,17 +1012,21 @@ def cmd_diff(cfg, args):
                                            if n[2] == op.target.split("-")[0]), None)
             else:
                 p = os.path.join(cfg.spec, op.target)
+                p = back.get(p, p)
             if p and p not in paths:
                 paths.append(p)
         old = {f.path: f.lines for f in spec.files}
         for p in paths:
-            before = old.get(p, [])
-            after = split_lines(result[p]) if p in result else before
-            for ln in difflib.unified_diff(Outline(before).marks(before), Outline(after).marks(after),
-                                           "%s outline now" % cfg.rel(p), "%s outline after %s" % (cfg.rel(p), ch.rel),
-                                           lineterm="", n=99):
+            before, q = old.get(p, []), final.get(p, p)
+            after = [] if q is None else split_lines(result[q]) if q in result else before
+            out = list(difflib.unified_diff(Outline(before).marks(before), Outline(after).marks(after),
+                                            "%s outline now" % cfg.rel(p),
+                                            "%s outline after %s" % (cfg.rel(q), ch.rel) if q else
+                                            "%s deleted by %s" % (cfg.rel(p), ch.rel), lineterm="", n=99))
+            for ln in out:
                 print(shown(ln))
-            print()
+            if out:
+                print()
     return rc
 
 
@@ -1049,8 +1114,10 @@ def put(lines, at, block):
     return lines[:a] + mid + lines[b:]
 
 
-def restructure(cfg, spec, ch, chunks, file_of, removed, touched):
-    """Applies ch's `## Restructure` lines in order to chunks, after every other edit. Returns the refusals."""
+def restructure(cfg, spec, ch, chunks, file_of, removed, touched, gone, view, made):
+    """Applies ch's `## Restructure` lines in order to chunks, after every other edit, and adds to gone each
+    path a line moves or deletes a file from. made: the names, in the spec folder, of the files New files and
+    moves create. Returns the refusals."""
     fails, cur = [], {}
     moved = {op.target for op in ch.restructure if op.kind == "move"}
 
@@ -1102,7 +1169,50 @@ def restructure(cfg, spec, ch, chunks, file_of, removed, touched):
                 continue
         rel, lines = cfg.rel(p), lines_of(p)
         o = Outline(lines)
-        if op.kind == "retitle":
+        if op.kind in ("move file", "delete"):
+            if any(GEN_OPEN_RE.match(ln.strip()) or ln.strip() == GEN_CLOSE for ln in lines):
+                fails.append("%s: %s holds a generated block (a `spec-generated` marker), which spec.py doesn't "
+                             "move or delete" % (who, rel))
+                continue
+            prefix = next((x for x, q in file_of.items() if q == p), None)
+            if op.kind == "delete":
+                kinds = classify(lines)[0]
+                if o.rules:
+                    fails.append("%s: %s still holds %s: remove %s under `## Removed`" % (
+                        who, rel, ", ".join(sorted(o.rules, key=lambda r: o.rules[r][0])),
+                        "it" if len(o.rules) == 1 else "them"))
+                    continue
+                if any(k != "blank" and not (k == "heading" and lvl in (1, 2)) for k, lvl, _ in kinds):
+                    fails.append("%s: %s holds more than its title and `##` headings" % (who, rel))
+                    continue
+                file_of.pop(prefix, None)
+            else:
+                new = os.path.join(cfg.spec, op.names[0])
+                there = view.respelled(new, cfg.spec)
+                blocked = blocked_path(cfg.spec, op.names[0], made, view)
+                if not under(view.resolve(new), cfg.spec):
+                    fails.append("%s: %s leads outside %s" % (who, op.names[0], cfg.rel(cfg.spec)))
+                    continue
+                if view.lexists(new) or new in chunks:
+                    fails.append("%s: %s already exists (names are compared as a Mac's disk compares them: "
+                                 "case and Unicode form ignored)" % (who, cfg.rel(new)))
+                    continue
+                if there:
+                    fails.append("%s: the folder %s is %s on disk; spell it the same" % (
+                        who, cfg.rel(there[0]), cfg.rel(there[1])))
+                    continue
+                if blocked:
+                    fails.append("%s: %s is a file, not a folder" % (who, blocked))
+                    continue
+                chunks[new], cur[new] = chunks[p], lines
+                touched.add(new)
+                if prefix:
+                    file_of[prefix] = new
+            del chunks[p]
+            cur.pop(p)
+            touched.discard(p)
+            gone.add(p)
+        elif op.kind == "retitle":
             if o.title is None or o.title[1] != op.names[0]:
                 fails.append("%s: %s's title is `%s`, not `%s`" % (who, rel, o.title[1] if o.title else "", op.names[0]))
                 continue
@@ -1142,25 +1252,56 @@ def restructure(cfg, spec, ch, chunks, file_of, removed, touched):
     return fails
 
 
+def file_mode(path):
+    """path's permission bits, or a new file's under the umask when path is None or doesn't exist."""
+    if path and os.path.exists(path):
+        return stat.S_IMODE(os.stat(path).st_mode)
+    umask = os.umask(0)
+    os.umask(umask)
+    return 0o666 & ~umask
+
+
 def write_temp(path, text):
     """Writes text to a new temp file beside path and returns its name. Refuses when path is a link."""
     if os.path.islink(path):
         raise OSError("%s is a symlink; spec.py doesn't write through links" % path)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".spec-", suffix=".tmp")
     try:
-        if os.path.exists(path):
-            mode = stat.S_IMODE(os.stat(path).st_mode)
-        else:
-            umask = os.umask(0)
-            os.umask(umask)
-            mode = 0o666 & ~umask
-        os.fchmod(fd, mode)
+        os.fchmod(fd, file_mode(path))
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
     except BaseException:
         os.unlink(tmp)
         raise
     return tmp
+
+
+def create(path, text, mode):
+    """Writes text to path, which mustn't exist: never overwrites a file and never follows a link. Returns
+    the new file's (device, inode), so undoing it removes only that file."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        os.fchmod(fd, mode)
+        st = os.fstat(fd)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            fd = None
+            f.write(text)
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        os.unlink(path)
+        raise
+    return st.st_dev, st.st_ino
+
+
+def unmake(path, ident):
+    """Removes a file create() made, unless something else now stands at path."""
+    try:
+        st = os.lstat(path)
+        if (st.st_dev, st.st_ino) == ident:
+            os.unlink(path)
+    except OSError:
+        pass
 
 
 def write(path, lines_or_text):
@@ -1173,36 +1314,12 @@ def fold(p):
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", p).casefold())
 
 
-class DiskView:
-    """merge's view of the spec folder: the disk, links resolved."""
-    archive_needed = False
+class View:
+    """The files and folders a merge plans against, compared as a Mac compares paths (case and Unicode form
+    ignored), so merge refuses the same names on any disk, and the gate's replay what merge refuses."""
 
-    def resolve(self, p):
-        return os.path.realpath(p)
-
-    def lexists(self, p):
-        return os.path.lexists(p)
-
-    def not_a_folder(self, p):
-        return (os.path.lexists(p) and not os.path.isdir(p)) or os.path.islink(p)
-
-
-class TreeView:
-    """The gate's view of the spec folder: the paths of a git tree, never the disk, compared as a Mac
-    compares them, so the replay refuses whatever merge would refuse on a case-insensitive disk."""
-    archive_needed = True
-
-    def __init__(self, paths):
-        self.files, self.dirs = set(), set()
-        for p in paths:
-            self.files.add(fold(p))
-            d = os.path.dirname(p)
-            while d and d != os.path.dirname(d):
-                self.dirs.add(fold(d))
-                d = os.path.dirname(d)
-
-    def resolve(self, p):
-        return os.path.normpath(p)
+    def add(self, p, folder):
+        (self.dirs if folder else self.files).setdefault(fold(p), set()).add(p)
 
     def lexists(self, p):
         return fold(p) in self.files or fold(p) in self.dirs
@@ -1210,10 +1327,62 @@ class TreeView:
     def not_a_folder(self, p):
         return fold(p) in self.files
 
+    def respelled(self, p, top):
+        """The first folder on p's path below top that exists only under another spelling, as (wanted, there),
+        or None."""
+        rel = os.path.relpath(os.path.dirname(p), top)
+        d = top
+        for part in ([] if rel == "." else rel.split(os.sep)):
+            d = os.path.join(d, part)
+            there = self.dirs.get(fold(d))
+            if there and d not in there:
+                return d, sorted(there)[0]
+        return None
+
+
+class DiskView(View):
+    """merge's view of the spec folder: the disk, links resolved."""
+    archive_needed = False
+
+    def __init__(self, top):
+        self.files, self.dirs = {}, {}
+        for root, dirs, files in os.walk(top):
+            for name in dirs:
+                self.add(os.path.join(root, name), not os.path.islink(os.path.join(root, name)))
+            for name in files:
+                self.add(os.path.join(root, name), False)
+
+    def resolve(self, p):
+        return os.path.realpath(p)
+
+    def lexists(self, p):
+        return os.path.lexists(p) or View.lexists(self, p)
+
+    def not_a_folder(self, p):
+        return (os.path.lexists(p) and not os.path.isdir(p)) or os.path.islink(p) or View.not_a_folder(self, p)
+
+
+class TreeView(View):
+    """The gate's view of the spec folder: the paths of a git tree, never the disk."""
+    archive_needed = True
+
+    def __init__(self, paths):
+        self.files, self.dirs = {}, {}
+        for p in paths:
+            self.add(p, False)
+            d = os.path.dirname(p)
+            while d and d != os.path.dirname(d):
+                self.add(d, True)
+                d = os.path.dirname(d)
+
+    def resolve(self, p):
+        return os.path.normpath(p)
+
 
 def plan_merge(cfg, spec, ch, view, extra=()):
-    """What merging ch into spec writes: (refusals, {path: text} for each file it touches). Writes nothing.
-    extra: refusals the caller found, listed after the change's own."""
+    """What merging ch into spec writes: (refusals, {path: text} for each file it touches, None for each file
+    it moves or deletes a file from). Writes nothing. extra: refusals the caller found, listed after the
+    change's own."""
     if view.archive_needed and spec.archive is None:
         raise RuntimeError("plan_merge on a tree needs the spec's archive in memory")
     fails = []
@@ -1229,13 +1398,31 @@ def plan_merge(cfg, spec, ch, view, extra=()):
     chunks = {f.path: chunks_of(f) for f in spec.files}
     file_of = {p: f.path for p, f in spec.by_prefix.items()}
     created = []
-    new_names = [n[0] for n in ch.new_files]
+    made = [(n[0], "%s (New files)" % n[0]) for n in ch.new_files] + [
+        (op.names[0], op.label()) for op in ch.restructure if op.kind == "move file"]
+    new_names = [name for name, _ in made]
+    spelled = {}
+    for name, who in made:
+        parts = name.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            sub = "/".join(parts[:i])
+            first = spelled.setdefault(fold(sub), sub)
+            if first != sub:
+                why = "%s: the folder %s%s, but another of this change's new paths spells it %s; spell it the " \
+                      "same" % (who, sub, "" if who.startswith(name + " ") else " in " + name, first)
+                if why not in fails:
+                    fails.append(why)
     for name, title, prefix, _ in ch.new_files:
         target = view.resolve(os.path.join(cfg.spec, name))
+        there = view.respelled(os.path.join(cfg.spec, name), cfg.spec)
         if not under(target, cfg.spec):
             fails.append("%s: leads outside %s" % (name, cfg.rel(cfg.spec)))
         elif view.lexists(os.path.join(cfg.spec, name)):
-            fails.append("%s (New files): %s already exists" % (name, cfg.rel(os.path.join(cfg.spec, name))))
+            fails.append("%s (New files): %s already exists (names are compared as a Mac's disk compares them: "
+                         "case and Unicode form ignored)" % (name, cfg.rel(os.path.join(cfg.spec, name))))
+        elif there:
+            fails.append("%s (New files): the folder %s is %s on disk; spell it the same" % (
+                name, cfg.rel(there[0]), cfg.rel(there[1])))
         elif prefix in file_of or prefix in spec.prefixes:
             fails.append("%s (New files): prefix %s is taken" % (name, prefix))
         elif blocked_path(cfg.spec, name, new_names, view):
@@ -1331,20 +1518,26 @@ def plan_merge(cfg, spec, ch, view, extra=()):
             cs.append(new)
         touched.add(p)
 
+    gone = set()
     if ch.restructure:
-        fails += restructure(cfg, spec, ch, chunks, file_of, removed, touched)
+        fails += restructure(cfg, spec, ch, chunks, file_of, removed, touched, gone, view, new_names)
     if fails:
         return fails, {}
-    if not touched:
+    if not touched and not gone:
         return ["the change leaves the spec as it is: there's nothing to merge"], {}
 
-    # Lint the result as a whole before writing any of it.
+    # Lint the result as a whole before writing any of it. A deleted file's prefix stays known, so a citation
+    # of one of its rules still fails.
     result = {p: render(cs) for p, cs in chunks.items()}
-    after = Spec(cfg, files=result, archive=spec.archive)
+    after = Spec(cfg, files=result, archive=spec.archive,
+                 extra_prefixes=[f.prefix for f in spec.files if f.path in gone and f.prefix])
     if after.problems:
         return (["the merged spec doesn't lint clean:"] +
-                ["  %s:%d: %s" % (rel, ln, msg) for rel, ln, msg in after.problems]), {}
-    return [], {p: result[p] for p in sorted(touched)}
+                ["  %s:%d: %s" % (rel, ln, msg) if ln else "  %s: %s" % (rel, msg)
+                 for rel, ln, msg in after.problems]), {}
+    out = {p: result[p] for p in sorted(touched)}
+    out.update((p, None) for p in sorted(gone))
+    return [], out
 
 
 def cmd_merge(cfg, args):
@@ -1359,42 +1552,146 @@ def cmd_merge(cfg, args):
         die("--date is a real date, YYYY-MM-DD")
     dest = os.path.join(cfg.archive, "%s-%s" % (date, os.path.basename(ch.path)))
     extra = ["%s already exists" % cfg.rel(dest)] if os.path.exists(dest) else []
-    fails, result = plan_merge(cfg, spec, ch, DiskView(), extra)
+    fails, result = plan_merge(cfg, spec, ch, DiskView(cfg.spec), extra)
     if fails:
         return refuse(ch, fails)
-    changed = sorted(result)
+    moves = file_moves(cfg, ch)
+    moved_to = {new: old for old, new in moves if new}
+    existing = {f.path for f in spec.files}
+    edits = [p for p in sorted(result) if result[p] is not None and p in existing]
+    fresh = [p for p in sorted(result) if result[p] is not None and p not in existing]
+    lines = ["%s %s" % ("move" if new else "delete", cfg.rel(old)) + (" to %s" % cfg.rel(new) if new else "")
+             for old, new in moves]
+    lines += ["write %s" % cfg.rel(p) for p in sorted(edits + fresh) if p not in moved_to]
     if args.check:
         print("%s: would merge (%s); nothing written" % (ch.rel, summary(ch)))
-        for p in changed:
-            print("  would write %s" % cfg.rel(p))
+        for ln in lines:
+            print(shown("  would " + ln))
         print("  would move it to %s" % cfg.rel(dest))
         return 0
-    temps = []
+    why = recheck(cfg, fresh, [p for p in result if result[p] is None])
+    if why:
+        return refuse(ch, why)
+    folders, temps, made = [], [], []
     try:
-        for p in changed:
-            os.makedirs(os.path.dirname(p), exist_ok=True)
+        if fresh and not os.path.isdir(cfg.spec):
+            os.makedirs(cfg.spec)
+            folders.append(cfg.spec)
+        for p in fresh:
+            folders += make_folders(cfg.spec, os.path.dirname(p))
+        for p in edits:
             temps.append((write_temp(p, result[p]), p))
         os.makedirs(cfg.archive, exist_ok=True)
+        for p in fresh:
+            made.append((p, create(p, result[p], file_mode(moved_to.get(p)))))
     except OSError as e:
+        for p, ident in made:
+            unmake(p, ident)
         for tmp, _ in temps:
             os.unlink(tmp)
+        for d in reversed(folders):
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass
         return refuse(ch, ["can't write: %s" % e])
-    for tmp, p in temps:
-        os.replace(tmp, p)
-    os.replace(ch.path, dest)
+    # Every new file is in place: from here a failure leaves the old files beside them, never neither.
+    done = ["write %s" % cfg.rel(p) for p in fresh]
+    try:
+        while temps:
+            tmp, p = temps[0]
+            os.replace(tmp, p)
+            temps.pop(0)
+            done.append("write %s" % cfg.rel(p))
+        for p in sorted(p for p in result if result[p] is None):
+            os.unlink(p)
+            done.append("delete %s" % cfg.rel(p))
+            d = os.path.dirname(p)
+            while under(d, cfg.spec) and d != cfg.spec:
+                try:
+                    os.rmdir(d)
+                except OSError:
+                    break
+                d = os.path.dirname(d)
+        os.replace(ch.path, dest)
+    except OSError as e:
+        for tmp, _ in temps:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        print(shown("%s: merged only in part: %s" % (ch.rel, e)))
+        for ln in done:
+            print(shown("  did: " + ln))
+        print(shown("  left: everything else, and the change is still at %s; put the spec folder back as git "
+                    "shows it, removing the files it made, then merge again" % ch.rel))
+        return 1
     print("%s: merged (%s)" % (ch.rel, summary(ch)))
-    for p in changed:
-        print("  wrote %s" % cfg.rel(p))
+    for ln in lines:
+        print(shown("  " + {"move": "moved", "delete": "deleted", "write": "wrote"}[ln.split()[0]] + ln[ln.index(" "):]))
     print("  moved it to %s" % cfg.rel(dest))
     return 0
 
 
+def file_moves(cfg, ch):
+    """(old path, new path or None) for each file ch's restructure lines move or delete, in order."""
+    return [(os.path.join(cfg.spec, op.target), os.path.join(cfg.spec, op.names[0]) if op.names else None)
+            for op in ch.restructure if op.kind in ("move file", "delete")]
+
+
+def recheck(cfg, fresh, gone):
+    """What changed on disk since the merge was planned that would make writing unsafe: a file now at a
+    path merge creates, a link or file where a folder goes, or a file to move or delete that isn't a plain
+    file any more."""
+    out = []
+    for p in fresh:
+        d = cfg.spec
+        for part in os.path.relpath(os.path.dirname(p), cfg.spec).split(os.sep):
+            d = os.path.normpath(os.path.join(d, part))
+            if os.path.lexists(d) and not stat.S_ISDIR(os.lstat(d).st_mode):
+                out.append("%s is a link or a file now, not a folder" % cfg.rel(d))
+                break
+        if os.path.lexists(p):
+            out.append("%s exists now" % cfg.rel(p))
+    for p in gone:
+        if not os.path.lexists(p) or not stat.S_ISREG(os.lstat(p).st_mode):
+            out.append("%s isn't a plain file now" % cfg.rel(p))
+    return out
+
+
+def make_folders(top, d):
+    """Makes d and each folder above it up to top that's missing, one at a time, never through a link.
+    Returns the folders it made, outermost first."""
+    made = []
+    try:
+        cur = top
+        for part in ([] if os.path.relpath(d, top) == "." else os.path.relpath(d, top).split(os.sep)):
+            cur = os.path.join(cur, part)
+            if os.path.lexists(cur):
+                if not stat.S_ISDIR(os.lstat(cur).st_mode):
+                    raise OSError("%s is a link or a file, not a folder" % cur)
+                continue
+            os.mkdir(cur)
+            made.append(cur)
+            if os.path.realpath(cur) != os.path.join(os.path.realpath(top), os.path.relpath(cur, top)):
+                raise OSError("%s isn't where it was made" % cur)
+    except OSError:
+        for m in reversed(made):
+            try:
+                os.rmdir(m)
+            except OSError:
+                pass
+        raise
+    return made
+
+
 def blocked_path(spec_dir, name, new_names, view):
-    """The first folder on name's path that is a file in view or another new file, or None."""
+    """The first folder on name's path that is a file in view or another file the change makes, or None."""
     parts = name.split("/")[:-1]
+    made = {fold(n) for n in new_names}
     for i in range(1, len(parts) + 1):
         sub = "/".join(parts[:i])
-        if sub.lower() in [n.lower() for n in new_names] or view.not_a_folder(os.path.join(spec_dir, sub)):
+        if fold(sub) in made or view.not_a_folder(os.path.join(spec_dir, sub)):
             return sub
     return None
 
@@ -1407,12 +1704,17 @@ def summary(ch):
             parts.append("%s %s" % (s.lower(), ", ".join(ids)))
     if ch.new_files:
         parts.append("new files %s" % ", ".join(n[0] for n in ch.new_files))
-    files = sorted({op.target for op in ch.restructure if op.kind != "move"})
+    files = sorted({op.target for op in ch.restructure if op.kind not in ("move", "move file", "delete")})
     if files:
         parts.append("restructured %s" % ", ".join(files))
     moved = [op.target for op in ch.restructure if op.kind == "move"]
     if moved:
         parts.append("moved %s" % ", ".join(moved))
+    for op in ch.restructure:
+        if op.kind == "move file":
+            parts.append("moved file %s to %s" % (op.target, op.names[0]))
+        elif op.kind == "delete":
+            parts.append("deleted file %s" % op.target)
     return "; ".join(parts)
 
 
@@ -1595,10 +1897,12 @@ def check_history(cfg, git, mb, head, raw):
     def differences(want, got):
         out = []
         for p in sorted(set(want) | set(got)):
-            if p not in want:
+            if p not in want and p in base_files:
+                out.append("%s: still there, but an archived change the PR adds moves or deletes it" % cfg.rel(p))
+            elif p not in want:
                 out.append("%s: added, but no archived change makes it" % cfg.rel(p))
             elif p not in got:
-                out.append("%s: deleted, but spec.py merge never deletes a spec file" % cfg.rel(p))
+                out.append("%s: deleted, but no archived change the PR adds moves or deletes it" % cfg.rel(p))
             else:
                 ln = first_difference(shape(want[p]), shape(got[p]))
                 if ln:
@@ -1613,9 +1917,12 @@ def check_history(cfg, git, mb, head, raw):
         if fails:
             return None, fails
         files, archive = dict(files), dict(archive)
-        files.update(out)
+        files.update((p, t) for p, t in out.items() if t is not None)
+        gone = {p for p, t in out.items() if t is None}
+        for p in gone:
+            files.pop(p, None)
         archive[path] = ch
-        return (files, archive, paths | frozenset(out)), None
+        return (files, archive, (paths - gone) | frozenset(p for p in out if p not in gone)), None
 
     start = (base_files, base_archive, frozenset(top + "/" + e[0] for e in mb_spec))
     state, refused = start, None
