@@ -1,0 +1,393 @@
+{
+ "data": {
+  "named": null,
+  "repository": {
+   "claudeMd": null,
+   "collaborators": {
+    "edges": [
+     {
+      "node": {
+       "login": "octo"
+      },
+      "permission": "ADMIN"
+     }
+    ],
+    "totalCount": 1
+   },
+   "defaultBranchRef": {
+    "branchProtectionRule": null,
+    "name": "main",
+    "target": {
+     "oid": null
+    }
+   },
+   "doIssue": null,
+   "hasVulnerabilityAlertsEnabled": false,
+   "issues": {
+    "nodes": [
+     {
+      "number": 4,
+      "projectItems": {
+       "nodes": [
+        {
+         "project": {
+          "url": "https://github.com/users/octo/projects/7"
+         }
+        }
+       ]
+      }
+     },
+     {
+      "number": 5,
+      "projectItems": {
+       "nodes": [
+        {
+         "project": {
+          "url": "https://github.com/users/octo/projects/7"
+         }
+        }
+       ]
+      }
+     },
+     {
+      "number": 11,
+      "projectItems": {
+       "nodes": [
+        {
+         "project": {
+          "url": "https://github.com/users/octo/projects/7"
+         }
+        }
+       ]
+      }
+     }
+    ],
+    "totalCount": 3
+   },
+   "labels": {
+    "nodes": [
+     {
+      "name": "accessibility"
+     },
+     {
+      "name": "bug"
+     },
+     {
+      "name": "documentation"
+     },
+     {
+      "name": "duplicate"
+     },
+     {
+      "name": "enhancement"
+     },
+     {
+      "name": "good first issue"
+     },
+     {
+      "name": "help wanted"
+     },
+     {
+      "name": "invalid"
+     },
+     {
+      "name": "question"
+     },
+     {
+      "name": "wontfix"
+     },
+     {
+      "name": "no-spec-impact"
+     },
+     {
+      "name": "severity: breaks"
+     },
+     {
+      "name": "severity: wrong"
+     },
+     {
+      "name": "severity: minor"
+     },
+     {
+      "name": "widgets"
+     },
+     {
+      "name": "infra"
+     }
+    ],
+    "totalCount": 16
+   },
+   "milestones": {
+    "nodes": [
+     {
+      "number": 1,
+      "state": "OPEN",
+      "title": "Widgets exist"
+     },
+     {
+      "number": 2,
+      "state": "OPEN",
+      "title": "Widgets are listed"
+     },
+     {
+      "number": 3,
+      "state": "OPEN",
+      "title": "Widgets ship"
+     },
+     {
+      "number": 4,
+      "state": "OPEN",
+      "title": "Widgets scale"
+     },
+     {
+      "number": 5,
+      "state": "OPEN",
+      "title": "Launch"
+     }
+    ],
+    "totalCount": 5
+   },
+   "nameWithOwner": "octo/widgets",
+   "owners1": null,
+   "owners2": null,
+   "owners3": null,
+   "projectsV2": {
+    "nodes": [
+     {
+      "closed": false,
+      "fields": {
+       "nodes": [
+        {},
+        {},
+        {
+         "name": "Status",
+         "options": [
+          {
+           "name": "Todo"
+          },
+          {
+           "name": "In Progress"
+          },
+          {
+           "name": "Done"
+          }
+         ]
+        },
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {
+         "name": "Priority",
+         "options": [
+          {
+           "name": "Now"
+          },
+          {
+           "name": "Next"
+          },
+          {
+           "name": "Later"
+          }
+         ]
+        }
+       ]
+      },
+      "title": "Widgets Roadmap",
+      "url": "https://github.com/users/octo/projects/7",
+      "views": {
+       "nodes": [
+        {
+         "filter": "-status:Done",
+         "groupByFields": {
+          "nodes": []
+         },
+         "layout": "BOARD_LAYOUT",
+         "name": "Plan",
+         "verticalGroupByFields": {
+          "nodes": [
+           {
+            "name": "Priority"
+           }
+          ]
+         }
+        },
+        {
+         "filter": "",
+         "groupByFields": {
+          "nodes": []
+         },
+         "layout": "BOARD_LAYOUT",
+         "name": "Working",
+         "verticalGroupByFields": {
+          "nodes": [
+           {
+            "name": "Status"
+           }
+          ]
+         }
+        },
+        {
+         "filter": "",
+         "groupByFields": {
+          "nodes": [
+           {
+            "name": "Milestone"
+           }
+          ]
+         },
+         "layout": "TABLE_LAYOUT",
+         "name": "Goals",
+         "verticalGroupByFields": {
+          "nodes": []
+         }
+        },
+        {
+         "filter": "label:bug -status:Done",
+         "groupByFields": {
+          "nodes": []
+         },
+         "layout": "TABLE_LAYOUT",
+         "name": "Bugs",
+         "verticalGroupByFields": {
+          "nodes": []
+         }
+        }
+       ]
+      },
+      "workflows": {
+       "nodes": [
+        {
+         "enabled": true,
+         "name": "Auto-add sub-issues to project"
+        },
+        {
+         "enabled": true,
+         "name": "Auto-add to project"
+        },
+        {
+         "enabled": true,
+         "name": "Auto-archive items"
+        },
+        {
+         "enabled": true,
+         "name": "Auto-close issue"
+        },
+        {
+         "enabled": true,
+         "name": "Item added to project"
+        },
+        {
+         "enabled": true,
+         "name": "Item closed"
+        },
+        {
+         "enabled": true,
+         "name": "Pull request linked to issue"
+        },
+        {
+         "enabled": true,
+         "name": "Pull request merged"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "rulesets": {
+    "nodes": [
+     {
+      "bypassActors": {
+       "nodes": [
+        {
+         "bypassMode": "PULL_REQUEST"
+        }
+       ],
+       "totalCount": 1
+      },
+      "conditions": {
+       "refName": {
+        "exclude": [],
+        "include": [
+         "~DEFAULT_BRANCH"
+        ]
+       }
+      },
+      "enforcement": "ACTIVE",
+      "name": "Code owner review",
+      "rules": {
+       "nodes": [
+        {
+         "parameters": {
+          "requireCodeOwnerReview": true,
+          "requireLastPushApproval": false,
+          "requiredApprovingReviewCount": 0
+         },
+         "type": "PULL_REQUEST"
+        }
+       ]
+      },
+      "source": {
+       "__typename": "Repository"
+      },
+      "target": "BRANCH"
+     },
+     {
+      "bypassActors": {
+       "nodes": [],
+       "totalCount": 0
+      },
+      "conditions": {
+       "refName": {
+        "exclude": [],
+        "include": [
+         "~DEFAULT_BRANCH"
+        ]
+       }
+      },
+      "enforcement": "ACTIVE",
+      "name": "Spec gate",
+      "rules": {
+       "nodes": [
+        {
+         "parameters": {
+          "requiredStatusChecks": [
+           {
+            "context": "Spec",
+            "integrationId": 15368
+           }
+          ],
+          "strictRequiredStatusChecksPolicy": true
+         },
+         "type": "REQUIRED_STATUS_CHECKS"
+        },
+        {
+         "parameters": null,
+         "type": "NON_FAST_FORWARD"
+        },
+        {
+         "parameters": null,
+         "type": "DELETION"
+        }
+       ]
+      },
+      "source": {
+       "__typename": "Repository"
+      },
+      "target": "BRANCH"
+     }
+    ]
+   },
+   "setupMd": null,
+   "specJson": null,
+   "viewerPermission": "ADMIN",
+   "workflow": null
+  }
+ }
+}

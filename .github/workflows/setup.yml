@@ -1,0 +1,35 @@
+name: Setup check
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - plugins/kit/scripts/setup-check.py
+      - plugins/kit/scripts/spec-flow.md
+      - plugins/kit/scripts/spec-flow-check.md
+      - plugins/kit/scripts/spec.py
+      - plugins/kit/skills/setup/**
+      - plugins/kit/skills/roadmap/references/setup*.md
+      - plugins/kit/skills/do-issue/**
+      - plugins/kit/README.md
+      - tests/setup/**
+      - .github/workflows/setup.yml
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      # On macOS, with the system's own Python (3.9), the one a Mac has without Homebrew.
+      - name: Run the setup-check.py tests
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then PYTHON=/usr/bin/python3 bash tests/setup/run.sh; else bash tests/setup/run.sh; fi

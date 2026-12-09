@@ -1,0 +1,63 @@
+{
+ "data": {
+  "repository": {
+   "catalog": {
+    "byteSize": 550,
+    "text": "{\n  \"$schema\": \"https://json.schemastore.org/claude-code-marketplace.json\",\n  \"name\": \"jbrecht\",\n  \"description\": \"jbrecht's shared Claude Code agents and skills\",\n  \"owner\": {\n    \"name\": \"John Brecht\"\n  },\n  \"plugins\": [\n    {\n      \"name\": \"kit\",\n      \"description\": \"Shared agents and skills for jbrecht's repos, each repo adding its own knowledge as an extension\",\n      \"source\": {\n        \"source\": \"git-subdir\",\n        \"url\": \"https://github.com/jbrecht/kit.git\",\n        \"path\": \"plugins/kit\",\n        \"ref\": \"v1.10.1\"\n      }\n    }\n  ]\n}\n"
+   },
+   "deployKeys": {
+    "nodes": [
+     {
+      "readOnly": true,
+      "title": "kit read: octo/other"
+     },
+     {
+      "readOnly": true,
+      "title": "kit read: octo/widgets"
+     }
+    ]
+   },
+   "refs": {
+    "nodes": [
+     {
+      "name": "v1.10.1",
+      "target": {
+       "oid": "64bb57321750c9fad6f5acb61fffe5f73503c543",
+       "target": {
+        "oid": "5cc908031b624f8f00a04e2e0736aeb8c325be0c"
+       }
+      }
+     },
+     {
+      "name": "v1.10.0",
+      "target": {
+       "oid": "2643acbf147f9e3fe2d1acab752da007e733df99",
+       "target": {
+        "oid": "331ace19d77db341994cde519cb14aafc87eb7ee"
+       }
+      }
+     },
+     {
+      "name": "v1.9.0",
+      "target": {
+       "oid": "1a4a68fe82d6c7b8c923739323812f12041f3324",
+       "target": {
+        "oid": "8785e3bc4ae0c41707feaf176460bca7aaacd1b3"
+       }
+      }
+     },
+     {
+      "name": "v1.8.1",
+      "target": {
+       "oid": "18d23131d8b3784f45391959cfeac3b89a91def5",
+       "target": {
+        "oid": "804283d6e08ff7fa7ce81fe7ed9b971d3a2bf23d"
+       }
+      }
+     }
+    ]
+   },
+   "viewerPermission": "ADMIN"
+  }
+ }
+}

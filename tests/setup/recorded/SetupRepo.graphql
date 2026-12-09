@@ -1,0 +1,79 @@
+query SetupRepo($owner: String!, $name: String!, $projectOwner: String!, $projectNumber: Int!, $named: Boolean!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    viewerPermission
+    hasVulnerabilityAlertsEnabled
+    defaultBranchRef {
+      name
+      target { oid }
+      branchProtectionRule {
+        requiresStatusChecks
+        requiresStrictStatusChecks
+        requiredStatusChecks { context app { databaseId } }
+        isAdminEnforced
+        allowsForcePushes
+        allowsDeletions
+        requiresApprovingReviews
+        requiredApprovingReviewCount
+        requiresCodeOwnerReviews
+        requireLastPushApproval
+        bypassPullRequestAllowances(first: 1) { totalCount }
+        bypassForcePushAllowances(first: 1) { totalCount }
+      }
+    }
+    collaborators(first: 100) { totalCount edges { permission node { login } } }
+    labels(first: 100) { totalCount nodes { name } }
+    milestones(first: 100, states: [OPEN, CLOSED], orderBy: {field: NUMBER, direction: ASC}) { totalCount nodes { number title state } }
+    rulesets(first: 50, includeParents: true) {
+      nodes {
+        name
+        enforcement
+        target
+        conditions { refName { include exclude } }
+        source { __typename ... on Organization { viewerCanAdminister } }
+        bypassActors(first: 50) { totalCount nodes { bypassMode } }
+        rules(first: 50) {
+          nodes {
+            type
+            parameters {
+              ... on PullRequestParameters { requireCodeOwnerReview requireLastPushApproval requiredApprovingReviewCount }
+              ... on RequiredStatusChecksParameters { strictRequiredStatusChecksPolicy requiredStatusChecks { context integrationId } }
+            }
+          }
+        }
+      }
+    }
+    projectsV2(first: 10) { nodes { ...P } }
+    issues(states: OPEN, first: 100) { totalCount nodes { number projectItems(first: 20) { nodes { project { url } } } } }
+    setupMd: object(expression: "HEAD:.claude/kit/skills/setup.md") { ...B }
+    owners1: object(expression: "HEAD:.github/CODEOWNERS") { ...B }
+    owners2: object(expression: "HEAD:CODEOWNERS") { ...B }
+    owners3: object(expression: "HEAD:docs/CODEOWNERS") { ...B }
+    specJson: object(expression: "HEAD:.spec.json") { ...B }
+    workflow: object(expression: "HEAD:.github/workflows/spec.yml") { ...B }
+    doIssue: object(expression: "HEAD:.claude/kit/skills/do-issue.md") { ...B }
+    claudeMd: object(expression: "HEAD:CLAUDE.md") { ...B }
+  }
+  named: repositoryOwner(login: $projectOwner) @include(if: $named) {
+    ... on ProjectV2Owner { projectV2(number: $projectNumber) { ...P } }
+  }
+}
+
+fragment B on Blob { byteSize isTruncated text }
+
+fragment P on ProjectV2 {
+  url
+  title
+  closed
+  fields(first: 30) { nodes { ... on ProjectV2SingleSelectField { name options { name } } } }
+  views(first: 20) {
+    nodes {
+      name
+      layout
+      filter
+      groupByFields(first: 1) { nodes { ... on ProjectV2FieldCommon { name } } }
+      verticalGroupByFields(first: 1) { nodes { ... on ProjectV2FieldCommon { name } } }
+    }
+  }
+  workflows(first: 20) { nodes { name enabled } }
+}
