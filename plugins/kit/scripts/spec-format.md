@@ -67,23 +67,36 @@ Issue: #42
 ### <ID>
 <!-- spec-base: <hash> -->
 Reason: <one line: why the rule goes>
+
+## Restructure
+- <file>: retitle `<Title> (<PREFIX>)` to `<New title> (<PREFIX>)`
+- <file>: add section `<name>` at the start | at the end | after <ID> | after section `<name>`
+- <file>: rename section `<name>` to `<new name>`
+- <ID>: move after <ID> | to the start of section `<name>` | to the end of section `<name>`
 ```
 
 - **`Issue:`** is required, on its own line straight after the title: `#N`, or a full issue URL for an issue in another repo.
-- **Each section is optional, but a change has at least one rule.** A rule ID appears in only one section of a change. Rule text in Added and Modified follows the same rules as the spec, banned phrases included. The summary and `Reason:` lines don't: they explain the change and are never merged.
+- **Each section is optional, but a change has at least one rule or one restructure line.** A rule ID appears in only one section of a change. Rule text in Added and Modified follows the same rules as the spec, banned phrases included. The summary and `Reason:` lines don't: they explain the change and are never merged.
 - **Added** rules carry their new ID. The prefix picks the file. With `<!-- spec-after: BLK-3 -->` the rule goes straight after that rule, which must be in the same file, not removed by this change, and either in the spec or added above it in this change; without it, at the end of the file. Rules that name the same `spec-after` keep the change's order. Pick the next ID never used. If another change takes it first, the merge refuses and names the next free one.
 - **Modified** rules are written out whole, heading and body, as they will read once merged. The ID can't change. A change to the statement alone is still the whole rule.
 - **Removed** rules give the ID and a one-line `Reason:`. The reason stays in the archived change; a reason worth keeping longer goes in a decision record.
 - **`spec-base`** is a short hash of the rule as it stood when the change was written. `spec.py stamp <change>` writes it on every Modified and Removed rule. The merge checks it, so a change can't silently overwrite a rule that another merged change has changed since. Run `stamp` again only after reconciling the two.
 - **A new spec file** comes from a `## New files` section, before `## Added`, with one line per file: `- visibility.md: Visibility (VIS)`. The name is a path inside the spec folder with no empty, `.` or `..` folder. The merge creates each file with its title line before adding the rules.
-- `spec.py diff <change>` prints each Modified and Removed rule's current text beside the change, for review.
+- **Restructure** lines reorganize a spec file without changing a rule's text, one edit a line, in the forms above:
+  - **What a line names.** A file by its path in the spec folder, under the same rules as a new file's name; a rule by its ID, whose prefix picks its file. A title or a section's name goes in backticks, exactly as its heading reads after the `#` or `##`; a title includes its `(<PREFIX>)`.
+  - **A name in a line** has no backtick, `<`, `>` or `&`; no control, format, private-use or invisible character, or line or paragraph separator; no space at either end; no run of `#` at its end; and is in Unicode's composed form (NFC). A new name is a label, not a statement: at most 60 characters and not ending in `.`, `!`, `?` or `;` (for a title, both count only the part before its prefix), and a section's doesn't start with a rule ID. Behavior goes in a rule. Banned phrases apply to a new name, except in the open questions file.
+  - **The lines run last**, after New files, Removed, Modified and Added, from top to bottom, and each sees the file as the lines above it left it. So a rule can be Modified and moved (it moves with its new text), and an Added rule can be moved into a section the change adds. A rule can't be both Removed and moved.
+  - **Where things go.** `after <ID>`: straight after that rule. `to the start of section`: straight after its heading. `to the end of section` and `after section`: before the next `##` heading, or at the end of the file, so a generated block that ends the section stays in it. `at the start`: straight after the title. `at the end`: the end of the file. A `##` heading takes every rule below it up to the next one, so adding a section after a rule splits that rule's section.
+  - **A title keeps its prefix**, and a rule moves only within its file: a rule changes prefix only as a removal plus an addition with a new ID.
+  - **No `spec-base`.** Each line names what it changes by its current name, so a line that another merged change has made stale (a section renamed, a title changed) names something that's gone, and the merge refuses it. A move writes no rule text, and names its rule by ID, which never goes stale: a move written before another merged change moved the same rule moves it again, from wherever it now is.
+- `spec.py diff <change>` prints each Modified and Removed rule's current text beside the change, for review, and the outline (title, `##` headings and rule IDs) of each file a change restructures, now and after.
 
 ## Merging
 
 `spec.py merge <change>` in the PR that ships the code:
-1. Reads every spec file and every archived change, and checks the whole change against them before it writes anything: each Modified and Removed rule exists and its `spec-base` matches, each Added ID is unused and never used, each `spec-after` rule exists, no rule touches a generated block, and the result passes lint.
+1. Reads every spec file and every archived change, and checks the whole change against them before it writes anything: each Modified and Removed rule exists and its `spec-base` matches, each Modified rule changes its rule, the change as a whole changes the spec, each Added ID is unused and never used, each `spec-after` rule exists, no rule touches a generated block, and the result passes lint. For each restructure line: the file, section, rule or title it names is there as the lines above left it; a section name matches exactly one `##` heading in its file (a name the file repeats, ignoring case and Unicode form, can't be told apart, so it's refused); a new or renamed section's name isn't one the file already has, ignoring case and Unicode form; nothing goes after a rule this change removes; and a rule an Added rule names in `spec-after` doesn't move unless that Added rule moves too. Only headings outside code blocks and generated blocks are sections.
 2. If any check fails, it writes nothing and exits 1. When the change or the spec doesn't lint, it lists those problems and stops there; otherwise it lists every conflict, not only the first.
-3. Otherwise it applies the change in one order: new files, removals, modifications, then additions; writes every spec file it changed to a temp file beside it, then renames them all into place, leaving the others byte for byte (a file it changes is written with LF line endings); and moves the change to `changes/archive/<YYYY-MM-DD>-<issue>-<slug>.md`, dated in UTC.
+3. Otherwise it applies the change in one order: new files, removals, modifications, additions, then the restructure lines in order, with one blank line either side of whatever a line adds or moves, and one where a moved rule was; writes every spec file it changed to a temp file beside it, then renames them all into place, leaving the others byte for byte (a file it changes is written with LF line endings); and moves the change to `changes/archive/<YYYY-MM-DD>-<issue>-<slug>.md`, dated in UTC.
 
 `spec.py merge --check <change>` runs the same checks and writes nothing.
 
@@ -158,6 +171,43 @@ The attendee list marks each such pair. Neither member sees the mark.
 
 The change is now `changes/archive/2026-12-07-42-hosts-see-blocks.md`. BLK-2 is never used again.
 
+Issue #43 then reorganizes the file and changes no rule. The change, `changes/43-hosts-get-a-section.md`:
+
+```markdown
+# Hosts get a section of their own
+
+Issue: #43
+
+The blocks file covers more than who sees what, so it gets a broader title, its one section is named for the members it's about, and the rule about hosts moves to a section for hosts. No rule changes.
+
+## Restructure
+- blocks.md: retitle `Blocks (BLK)` to `Blocking (BLK)`
+- blocks.md: rename section `Visibility` to `Members`
+- blocks.md: add section `Hosts` at the end
+- BLK-4: move to the end of section `Hosts`
+```
+
+After `spec.py merge changes/43-hosts-get-a-section.md`, `spec/blocks.md`:
+
+```markdown
+# Blocking (BLK)
+
+## Members
+
+### BLK-1: A member can block another member.
+Blocking takes effect at once and needs no approval from the blocked member.
+
+### BLK-3: A block does not hide attendance from either member.
+Both members still see each other in an event's attendee list. Only the host sees the mark BLK-4 describes.
+
+## Hosts
+
+### BLK-4: A host sees which attendees of their event have blocked each other.
+The attendee list marks each such pair. Neither member sees the mark.
+```
+
+A change with only restructure lines describes no behavior, so on its own it doesn't stand for a behavior change in the same PR (`gate`, below).
+
 ## The script
 
 `spec.py` runs with `python3 -I`, on Python 3.9 or later, with nothing outside the standard library. Keep the config at the repo's top and run `spec.py` from there, or pass `--config <file>`. Every path in the config is relative to the config file and must stay inside its folder, and none of `spec`, `changes` or `archive` may be that folder itself.
@@ -183,7 +233,8 @@ spec.py refs [--pending] [--pr-body FILE] [PATH...]
                                  citations, in the cite files or the paths given, of rule IDs that don't
                                  exist; --pending also accepts IDs a change in flight adds
 spec.py stamp CHANGE             writes spec-base on each Modified and Removed rule
-spec.py diff CHANGE              each rule the change touches, as it is now and as it will be
+spec.py diff CHANGE              each rule the change touches, and the outline of each file it restructures,
+                                 as it is now and as it will be
 spec.py merge [--check] [--date YYYY-MM-DD] CHANGE
 spec.py gate (--base REF [--new-config] | --files FILE) [--labels CSV] [--pr-body FILE]
 ```
@@ -198,5 +249,5 @@ spec.py gate (--base REF [--new-config] | --files FILE) [--labels CSV] [--pr-bod
 
     It names each spec file whose generated blocks' contents changed, which only the repo's regenerate job checks.
 
-    Here, "the PR merged a change" means it added an archived change and the replay matched; a spec edit inside a generated block alone doesn't count. An edit `merge` can't make fails, label or not (`spec-flow.md` › CI says what to do). When the base has no config, the gate stops unless you pass `--new-config`, for the PR that adds the spec; that PR's spec isn't replayed, and the next PR's is. With `--files`, it trusts the checkout's config and can't replay, so any `.md` change in the spec folder passes a behavior change; CI uses `--base`.
+    Here, "the PR merged a change" means it added an archived change holding at least one Added, Modified or Removed rule, and the replay matched; a change with only restructure lines, or a spec edit inside a generated block alone, doesn't count. An edit `merge` can't make fails, label or not (`spec-flow.md` › CI says what to do). When the base has no config, the gate stops unless you pass `--new-config`, for the PR that adds the spec; that PR's spec isn't replayed, and the next PR's is. With `--files`, it trusts the checkout's config and can't replay, so any `.md` change in the spec folder passes a behavior change; CI uses `--base`.
 - **Exit status:** 0 pass, 1 a check failed or a merge was refused, 2 a usage or config error.
