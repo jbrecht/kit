@@ -29,6 +29,7 @@ import sys
 
 MAX_READ = 1 << 20
 ACTIONS_APP = 15368          # GitHub Actions' app id, the expected source of a required check
+ADMIN_ROLE = 5               # the repository admin role's id in a ruleset's bypass list
 KIT = ("jbrecht", "kit")
 WRITE = ("WRITE", "MAINTAIN", "ADMIN")
 OPTOUT_FILE = ".claude/kit/skills/setup.md"
@@ -73,9 +74,12 @@ CHECKS = [
 IDS = [c[0] for c in CHECKS]
 GROUP = {c[0]: c[1] for c in CHECKS}
 FAST = {c[0] for c in CHECKS if c[2]}
-# The checks that guard the opt-out file itself: never skipped by an opt-out (#220).
+# The checks that guard the opt-out file itself: an opt-out naming one is never honored (#220). SF-PROTECT-BYPASS
+# reads skipped only through the CI opt-outs (apply_optouts), when nothing requires Spec.
 GUARDS = {"SF-CODEOWNERS", "SF-PROTECT-CODEOWNER", "SF-PROTECT-BYPASS", "SF-PROTECT-HISTORY"}
 GROUPS = ("roadmap", "spec")
+# Rules that need the Spec workflow: skipped only with it (apply_optouts).
+CI_RULES = ("SF-PROTECT-SPEC", "SF-PROTECT-UPTODATE")
 
 QUERY_REPO = """query SetupRepo($owner: String!, $name: String!, $projectOwner: String!, $projectNumber: Int!, $named: Boolean!) {
   repository(owner: $owner, name: $name) {
@@ -96,6 +100,7 @@ QUERY_REPO = """query SetupRepo($owner: String!, $name: String!, $projectOwner: 
         requiredApprovingReviewCount
         requiresCodeOwnerReviews
         requireLastPushApproval
+        dismissesStaleReviews
         bypassPullRequestAllowances(first: 1) { totalCount }
         bypassForcePushAllowances(first: 1) { totalCount }
       }
@@ -110,12 +115,12 @@ QUERY_REPO = """query SetupRepo($owner: String!, $name: String!, $projectOwner: 
         target
         conditions { refName { include exclude } }
         source { __typename ... on Organization { viewerCanAdminister } }
-        bypassActors(first: 50) { totalCount nodes { bypassMode } }
+        bypassActors(first: 50) { totalCount nodes { bypassMode repositoryRoleDatabaseId organizationAdmin } }
         rules(first: 50) {
           nodes {
             type
             parameters {
-              ... on PullRequestParameters { requireCodeOwnerReview requireLastPushApproval requiredApprovingReviewCount }
+              ... on PullRequestParameters { requireCodeOwnerReview requireLastPushApproval requiredApprovingReviewCount dismissStaleReviewsOnPush }
               ... on RequiredStatusChecksParameters { strictRequiredStatusChecksPolicy requiredStatusChecks { context integrationId } }
             }
           }
@@ -1233,6 +1238,14 @@ class Check:
             return None
         return {(e.get("node") or {}).get("login", "").lower() for e in edges if e.get("permission") in WRITE}
 
+    def collaborators_why(self):
+        """Why writers() is None: more collaborators than one page, or what GitHub said."""
+        node = self.rq("repository", "collaborators") or {}
+        edges = node.get("edges")
+        if isinstance(edges, list) and (node.get("totalCount") or 0) > len(edges):
+            return "more than %d collaborators, and only the first %d are read" % (len(edges), len(edges))
+        return self.repo_why("collaborators")
+
     # --- spec flow on GitHub
 
     def check_github_spec(self, cfg, workflow_text):
@@ -1360,7 +1373,8 @@ class Check:
                         prs.append((label, p.get("requiredApprovingReviewCount") or 0,
                                     bool(p.get("requireLastPushApproval"))))
                         if p.get("requireCodeOwnerReview"):
-                            codeowner.append((label, kind, self.ruleset_held(d)))
+                            codeowner.append((label, kind, self.codeowner_held(d),
+                                              p.get("dismissStaleReviewsOnPush") is True))
             else:
                 if d.get("requiresStatusChecks"):
                     for c in d.get("requiredStatusChecks") or []:
@@ -1379,7 +1393,8 @@ class Check:
                     prs.append((label, d.get("requiredApprovingReviewCount") or 0 if d.get("requiresApprovingReviews") else 0,
                                 bool(d.get("requireLastPushApproval"))))
                 if d.get("requiresCodeOwnerReviews"):
-                    codeowner.append((label, kind, self.classic_held(d, "bypassPullRequestAllowances")))
+                    codeowner.append((label, kind, self.classic_held(d, "bypassPullRequestAllowances"),
+                                      d.get("dismissesStaleReviews") is True))
         where = lambda xs: ", ".join(sorted({x if isinstance(x, str) else x[0] for x in xs}))
         self.spec_named = bool(spec_req or any_src)
         # SPEC
@@ -1438,27 +1453,45 @@ class Check:
         if not codeowner:
             self.set("SF-PROTECT-CODEOWNER", "missing", "code-owner review isn't required")
         else:
-            # Bypass outside a PR: a ruleset actor in ALWAYS or EXEMPT mode, or classic protection that
-            # leaves admins out or lets named actors skip the PR, so they can push to the branch directly.
-            held, outside, unknown, notes = [], [], [], []
-            for label, kind, g in codeowner:
-                (held if g else unknown if g is None else outside).append(label)
+            # Bypassed outside a PR (a ruleset actor in ALWAYS or EXEMPT mode, or classic protection that
+            # leaves admins out or lets named actors skip the PR), or through a PR by someone other than an admin.
+            held, outside, unknown, notes, fresh = [], [], [], [], []
+            for label, kind, g, stale_off in codeowner:
+                if isinstance(g, str):
+                    outside.append("%s, %s: allow only the admin role, through a PR" % (label, g))
+                elif g is False:
+                    outside.append("%s, outside a PR: include administrators and let nobody bypass pull requests"
+                                   % label)
+                else:
+                    (held if g else unknown).append(label)
+                    if g and stale_off:
+                        fresh.append(label)
                 if kind == "classic" and g and len(self.writers() or ()) == 1:
                     notes.append("with admins included and one maintainer, a code-owned PR can't merge without "
                                  "lifting protection; spec-flow's two rulesets avoid that")
-            if held:
+            # With more than one maintainer an approval is what merges a code-owned PR, so it must not
+            # survive a push that changes the PR after it (one maintainer approves nothing: the admin bypasses).
+            if held and not fresh and self.writers() is None:
+                self.set("SF-PROTECT-CODEOWNER", "unchecked", "code-owner review required (%s), but an approval survives "
+                         "later pushes, and the maintainers can't be counted (%s) to tell whether that matters"
+                         % (", ".join(held), self.collaborators_why()))
+            elif held and not fresh and len(self.writers()) > 1:
+                self.set("SF-PROTECT-CODEOWNER", "drifted", "code-owner review required (%s), but an approval survives "
+                         "later pushes: dismiss stale approvals when new commits are pushed" % ", ".join(held))
+            elif held:
                 self.set("SF-PROTECT-CODEOWNER", "done", "code-owner review required (%s)%s" % (
                     ", ".join(held), "; " + notes[0] if notes else ""))
             elif unknown:
                 self.set("SF-PROTECT-CODEOWNER", "unchecked", "code-owner review required (%s), but who may bypass it "
                          "can't be read: needs admin on the repo, or on the organization for its ruleset" % ", ".join(unknown))
             else:
-                self.set("SF-PROTECT-CODEOWNER", "drifted", "code-owner review can be bypassed outside a PR (%s): allow "
-                         "bypass through a PR only" % ", ".join(outside))
+                self.set("SF-PROTECT-CODEOWNER", "drifted", "code-owner review can be bypassed (%s)" % "; ".join(outside))
         # FIT
         writers = self.writers()
         if writers is None:
-            self.set("SF-PROTECT-FIT", "unchecked", "can't list collaborators (%s): needs push access" % self.repo_why("collaborators"))
+            why = self.collaborators_why()
+            self.set("SF-PROTECT-FIT", "unchecked", "can't count maintainers (%s)%s" % (
+                why, "" if why.startswith("more than") else ": listing collaborators needs push access"))
         else:
             m = len(writers)
             approvals = max([p[1] for p in prs] or [0])
@@ -1502,6 +1535,19 @@ class Check:
         if not self.ruleset_readable(rs):
             return None
         return not any((n or {}).get("bypassMode") in ("ALWAYS", "EXEMPT") for n in rs["bypassActors"].get("nodes") or [])
+
+    def codeowner_held(self, rs):
+        """Whether a ruleset's code-owner review holds: True, None when its bypass list can't be trusted, or
+        why not. Only the admin role may bypass it, and only through a PR."""
+        if not self.ruleset_readable(rs):
+            return None
+        nodes = [n or {} for n in rs["bypassActors"].get("nodes") or []]
+        if any(n.get("bypassMode") != "PULL_REQUEST" for n in nodes):
+            return "outside a PR"
+        if any(n.get("repositoryRoleDatabaseId") != ADMIN_ROLE and n.get("organizationAdmin") is not True
+               for n in nodes):
+            return "by someone other than an admin (another role, a team, an app or a deploy key)"
+        return True
 
     def classic_held(self, d, allowances):
         """Whether classic protection holds outside a PR: admins included and nobody allowed past it.
@@ -1766,18 +1812,56 @@ class Check:
         else:
             guard = []
         owned, why = self.owned_optout_file()
+        # Requiring Spec can be left out only with the workflow itself: never while a Spec workflow is there,
+        # in the checkout, on the local base or on GitHub's default branch.
+        on_base = self.spec_workflow_on_base()
+        no_ci = "SF-WORKFLOW" in singles and self.res.get("SF-WORKFLOW", ("",))[0] == "missing" and \
+            not guard and owned and not on_base
         for k in singles:
             status = self.res.get(k, ("",))[0]
             if status in ("done", ""):
                 if status == "done":
                     self.warnings.append("opt-out %s is stated, but that step is done" % q(k, 40))
                 continue
-            if guard:
+            if k == "SF-WORKFLOW" and on_base:
+                self.set(k, status, self.res[k][1] + "; opt-out stated but not honored: %s" % on_base)
+            elif k == "SF-WORKFLOW" and guard and owned and status == "missing":
+                # Branch history is what makes SF-PROTECT-HISTORY done in a repo without the CI, so say that only
+                # the protection stands between this opt-out and counting (kit:setup creates it on this line).
+                waiting = "no Spec workflow on the default branch: honored once %s done" % ", ".join(guard)
+                self.set(k, status, self.res[k][1] + "; opt-out stated, code-owned, " + waiting)
+            elif guard:
                 self.set(k, status, self.res[k][1] + "; opt-out stated but not honored: %s not done" % ", ".join(guard))
             elif not owned:
                 self.set(k, status, self.res[k][1] + "; opt-out stated but not code-owned (%s)" % why)
+            elif k in CI_RULES and not no_ci:
+                self.set(k, status, self.res[k][1] + "; opt-out stated but not honored: only with SF-WORKFLOW's, "
+                         "while there's no Spec workflow")
+            elif k in CI_RULES and status != "missing":
+                self.set(k, status, self.res[k][1] + "; opt-out stated but not honored: %s" % (
+                    "a rule names Spec" if status == "drifted" else "the protection can't be read"))
             else:
                 self.set(k, "skipped", "stated: %s%s" % (q(stated[k]), tag))
+        # SF-PROTECT-BYPASS guards Spec once it's required; with the CI opted out there's nothing to bypass.
+        if all(self.res.get(k, ("",))[0] == "skipped" for k in CI_RULES) and \
+                self.res.get("SF-PROTECT-BYPASS", ("",))[0] == "missing":
+            self.set("SF-PROTECT-BYPASS", "skipped", "nothing requires Spec, and SF-WORKFLOW, SF-PROTECT-SPEC and "
+                     "SF-PROTECT-UPTODATE are opted out%s" % tag)
+            self.warnings = [w for w in self.warnings if not w.startswith("opt-out %s isn't honored" % q(
+                "SF-PROTECT-BYPASS", 40))]
+
+    def spec_workflow_on_base(self):
+        """Why a Spec workflow may be on the default branch (the local base, or GitHub's), or "" when it isn't."""
+        wf, why = self.base_blob(WORKFLOW)
+        if wf is not None and is_spec_workflow(wf):
+            return "the local base has a Spec workflow at %s" % WORKFLOW
+        if wf is None and why != "absent":
+            return "the local base's %s can't be read (%s)" % (WORKFLOW, why)
+        if not self.fast:
+            node = self.rq("repository", "workflow")
+            if isinstance(node, dict) and (node.get("isTruncated") or is_spec_workflow(node.get("text") or "")):
+                return "GitHub's default branch has a Spec workflow at %s" % WORKFLOW
+        return ""
 
     # --- run and report
 
@@ -1807,6 +1891,8 @@ class Check:
             line += "; GitHub's %s is %s: fetch, or check what rewrote the local ref" % (clean(gh_name, 40), gh_oid[:7])
             if self.git("cat-file", "-e", gh_oid + "^{commit}").returncode != 0:
                 line += " (that commit isn't here: does origin point elsewhere?)"
+        elif gh_oid:
+            line += "; GitHub's %s is the same commit" % clean(gh_name, 40)
         p(line)
         p("HEAD: %s%s" % ((self.head or "none")[:7], ", the base" if self.head and self.head == self.base_oid
                           else ": file checks read this checkout"))

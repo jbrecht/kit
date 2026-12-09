@@ -17,6 +17,7 @@ query SetupRepo($owner: String!, $name: String!, $projectOwner: String!, $projec
         requiredApprovingReviewCount
         requiresCodeOwnerReviews
         requireLastPushApproval
+        dismissesStaleReviews
         bypassPullRequestAllowances(first: 1) { totalCount }
         bypassForcePushAllowances(first: 1) { totalCount }
       }
@@ -31,12 +32,12 @@ query SetupRepo($owner: String!, $name: String!, $projectOwner: String!, $projec
         target
         conditions { refName { include exclude } }
         source { __typename ... on Organization { viewerCanAdminister } }
-        bypassActors(first: 50) { totalCount nodes { bypassMode } }
+        bypassActors(first: 50) { totalCount nodes { bypassMode repositoryRoleDatabaseId organizationAdmin } }
         rules(first: 50) {
           nodes {
             type
             parameters {
-              ... on PullRequestParameters { requireCodeOwnerReview requireLastPushApproval requiredApprovingReviewCount }
+              ... on PullRequestParameters { requireCodeOwnerReview requireLastPushApproval requiredApprovingReviewCount dismissStaleReviewsOnPush }
               ... on RequiredStatusChecksParameters { strictRequiredStatusChecksPolicy requiredStatusChecks { context integrationId } }
             }
           }

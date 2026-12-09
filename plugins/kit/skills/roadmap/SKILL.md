@@ -287,7 +287,8 @@ repos' sessions included, for up to an hour. A bulk filing once locked every ses
 ## Setup and grooming
 
 - **Setting up a repo** (no Project, labels or milestones yet, or the owner asks for "a
-  roadmap like another repo's"): read `references/setup.md` and follow it.
+  roadmap like another repo's"): read `references/setup.md` and follow it, or run
+  `kit:setup`, which checks each step and does the missing ones in order.
 - **Grooming the backlog or deciding what's next** (the product-manager role): read
   `references/grooming.md`. It covers the ingest, verifying issues against the code,
   Now/Next/Later proposals, issue budgets and the decisions report.

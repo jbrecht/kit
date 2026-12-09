@@ -306,7 +306,9 @@
       "bypassActors": {
        "nodes": [
         {
-         "bypassMode": "PULL_REQUEST"
+         "bypassMode": "PULL_REQUEST",
+         "organizationAdmin": false,
+         "repositoryRoleDatabaseId": 5
         }
        ],
        "totalCount": 1
@@ -325,6 +327,7 @@
        "nodes": [
         {
          "parameters": {
+          "dismissStaleReviewsOnPush": true,
           "requireCodeOwnerReview": true,
           "requireLastPushApproval": false,
           "requiredApprovingReviewCount": 0
