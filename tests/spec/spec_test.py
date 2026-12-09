@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ FIXTURE = os.path.join(HERE, "fixture")
 EXPECTED = os.path.join(HERE, "expected")
 C42 = "changes/42-hosts-see-blocks.md"
 C43 = "43-hosts-get-a-section.md"   # in expected/: the fixture keeps one change in flight
+C44 = "44-files-follow-their-titles.md"
 GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
            "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
 
@@ -75,7 +77,7 @@ class Repo(unittest.TestCase):
 
 class Lint(Repo):
     def test_fixture_is_clean(self):
-        self.expect(0, "lint", has=["3 spec files, 6 rules, 1 changes in flight: clean"])
+        self.expect(0, "lint", has=["4 spec files, 7 rules, 1 changes in flight: clean"])
 
     def test_banned_phrase_in_a_rule(self):
         self.edit("spec/blocks.md", "takes effect at once", "takes effect at once for now")
@@ -213,7 +215,7 @@ class Lint(Repo):
 
     def test_indented_rule_heading_is_a_rule(self):
         self.edit("spec/blocks.md", "### BLK-3:", "  ### BLK-3:")
-        self.expect(0, "lint", has=["6 rules"])
+        self.expect(0, "lint", has=["7 rules"])
 
     def test_long_lines_lint_quickly(self):
         import time
@@ -429,15 +431,17 @@ class Diff(Repo):
 class Doc(unittest.TestCase):
     def test_worked_example_is_the_fixture(self):
         """spec-format.md's worked example: before, the change and after are the fixture's files, and so are
-        the restructure that follows it and the file after that."""
+        the restructure that follows it, the file after that, and the file the third change deletes and
+        that change."""
         with open(os.path.join(os.path.dirname(SCRIPT), "spec-format.md"), encoding="utf-8") as f:
             doc = f.read()
         example = doc[doc.index("## A worked example"):]
-        blocks = [b[:b.index("```\n")] for b in example.split("```markdown\n")[1:]][:5]
+        blocks = [b[:b.index("```\n")] for b in example.split("```markdown\n")[1:]][:7]
         wanted = [os.path.join(FIXTURE, "spec", "blocks.md"), os.path.join(FIXTURE, C42),
                   os.path.join(EXPECTED, "blocks-after-42.md"), os.path.join(EXPECTED, C43),
-                  os.path.join(EXPECTED, "blocks-after-43.md")]
-        self.assertEqual(len(blocks), 5)
+                  os.path.join(EXPECTED, "blocks-after-43.md"), os.path.join(FIXTURE, "spec", "guests.md"),
+                  os.path.join(EXPECTED, C44)]
+        self.assertEqual(len(blocks), 7)
         for block, path in zip(blocks, wanted):
             with open(path, encoding="utf-8") as f:
                 self.assertEqual(block, f.read(), path)
@@ -609,7 +613,7 @@ class Merge(Repo):
         before = self.tree()
         self.expect(0, "merge", C42)
         after = self.tree()
-        for rel in ("spec/events.md", "spec/open-questions.md", "tests/blocks.test.js"):
+        for rel in ("spec/events.md", "spec/guests.md", "spec/open-questions.md", "tests/blocks.test.js"):
             self.assertEqual(before[rel], after[rel], rel)
 
     def test_default_date_is_today_utc(self):
@@ -849,7 +853,9 @@ class Restructure(Repo):
         self.expect(0, "lint", has=["1 changes in flight: clean"])
 
     def test_a_line_that_isnt_a_form(self):
-        for line in ("- blocks.md: delete", "- blocks.md: rename section Visibility to Members",
+        for line in ("- blocks.md: remove", "- blocks.md: delete it", "- BLK-1: delete", "- blocks.md: move to blocking",
+                     "- blocks.md: move to /x.md", "- blocks.md: move to ../x.md", "- blocks.md: move to `x.md`",
+                     "- blocks.md: move to a b.md", "- blocks.md: rename section Visibility to Members",
                      "### BLK-1: A member can block another member.", "<!-- spec-after: BLK-1 -->",
                      "- blocks.md: add section `X` somewhere", "- BLK-01: move after BLK-2",
                      "- /blocks.md: add section `X` at the end", "* BLK-1: move after BLK-2"):
@@ -1107,6 +1113,323 @@ class Restructure(Repo):
         self.expect(1, "diff", self.C, has=["??? changes/60-r.md: the merge would refuse it:", "no section `Nope`"])
 
 
+class FileOps(Repo):
+    """`- <file>: move to <path>` and `- <file>: delete`: lint on their own, merge after every other edit, and
+    each refusal writes nothing, folders included."""
+    C = "changes/60-r.md"
+    REMOVE_GST = "## Removed\n### GST-1\n<!-- spec-base: 1ed09af6 -->\nReason: x\n\n"
+
+    def change(self, *lines, before="", path=None, n=60):
+        self.write(path or self.C, "# R\n\nIssue: #%d\n\n%s## Restructure\n%s\n" % (n, before, "\n".join(lines)))
+
+    def lint_has(self, *has):
+        self.expect(1, "lint", has=has)
+
+    def folders(self):
+        return sorted(os.path.relpath(r, self.d) for r, _, _ in os.walk(self.d) if ".git" not in r.split(os.sep))
+
+    def refused(self, *has):
+        before, dirs = self.tree(), self.folders()
+        self.expect(1, "merge", self.C, has=("changes/60-r.md: nothing merged",) + has)
+        self.assertEqual(before, self.tree(), "a refused merge wrote something")
+        self.assertEqual(dirs, self.folders(), "a refused merge made or removed a folder")
+
+    def in_process(self, *argv, after_plan=None, recheck=None):
+        """Runs spec.py in this process, so a test can change the disk between planning and writing."""
+        import contextlib
+        import io
+        mod = load_script()
+        plan = mod.plan_merge
+
+        def planned(*a, **k):
+            out = plan(*a, **k)
+            if after_plan:
+                after_plan()
+            return out
+        mod.plan_merge = planned
+        if recheck:
+            mod.recheck = recheck
+        buf, cwd = io.StringIO(), os.getcwd()
+        os.chdir(self.d)
+        try:
+            with contextlib.redirect_stdout(buf):
+                rc = mod.main(list(argv))
+        finally:
+            os.chdir(cwd)
+        self.out = buf.getvalue()
+        return rc
+
+    # lint
+
+    def test_file_lines_lint_clean(self):
+        self.change("- blocks.md: move to people/blocking.md", "- guests.md: delete",
+                    "- people/blocking.md: add section `Hosts` at the end", before=self.REMOVE_GST)
+        self.expect(0, "lint", has=["2 changes in flight: clean"])
+
+    def test_what_a_file_line_cant_do(self):
+        cases = [
+            (("- blocks.md: move to a/../x.md",), "a file's name stays inside the spec folder"),
+            (("- blocks.md: move to a//x.md",), "a file's name stays inside the spec folder"),
+            (("- blocks.md: move to blocks.md",), "blocks.md (Restructure): the new path is the old one"),
+            (("- blocks.md: move to Blocks.md",), "Blocks.md differs from blocks.md only in case or Unicode form"),
+            (("- open-questions.md: move to oq.md",), "the open questions file stays where the config names it"),
+            (("- open-questions.md: delete",), "the open questions file stays where the config names it"),
+            (("- Open-Questions.md: delete",), "the open questions file stays where the config names it"),
+            (("- blocks.md: move to open-questions.md",), "open-questions.md is the open questions file's name"),
+            (("- blocks.md: move to OPEN-questions.md",), "OPEN-questions.md is the open questions file's name"),
+            (("- blocks.md: move to a.md", "- blocks.md: move to b.md"),
+             "changes/60-r.md:7: blocks.md (Restructure): blocks.md moves to a.md on line 6: a file moves or is "
+             "deleted once in a change"),
+            (("- guests.md: delete", "- guests.md: delete"),
+             "guests.md is deleted on line 6: a file moves or is deleted once in a change"),
+            (("- guests.md: delete", "- guests.md: move to g.md"), "guests.md is deleted on line 6: a file moves"),
+            (("- blocks.md: move to a.md", "- blocks.md: add section `X` at the end"),
+             "blocks.md moves to a.md on line 6; name it by its new path"),
+            (("- guests.md: delete", "- guests.md: add section `X` at the end"), "guests.md is deleted on line 6"),
+            (("- blocks.md: move to a.md", "- a.md: move to b.md"),
+             "a.md (Restructure): a.md is where line 6 moves a file: a file moves or is deleted once in a change"),
+            (("- blocks.md: move to a.md", "- A.md: delete"), "A.md is where line 6 moves a file"),
+            (("- blocks.md: move to x.md", "- guests.md: move to X.md"),
+             "guests.md (Restructure): line 6 moves a file to X.md too"),
+        ]
+        for lines, why in cases:
+            self.change(*lines)
+            self.lint_has(why)
+        hosts = "## New files\n- hosts.md: Hosts (HST)\n\n"
+        for line, why in (("- hosts.md: move to h.md", "hosts.md is a new file in this change: give it the name"),
+                          ("- Hosts.md: delete", "Hosts.md is a new file in this change"),
+                          ("- blocks.md: move to HOSTS.md", "hosts.md is also a new file under `## New files`")):
+            self.change(line, before=hosts)
+            self.lint_has(why)
+
+    # merge
+
+    def test_merge_matches_the_third_worked_example(self):
+        self.expect(0, "merge", "--date", "2026-12-07", C42)
+        for c, date in ((C43, "2026-12-08"), (C44, "2026-12-09")):
+            shutil.copy(os.path.join(EXPECTED, c), self.path("changes/" + c))
+            if c == C43:
+                self.expect(0, "merge", "--date", date, "changes/" + c)
+        before = self.tree()
+        self.expect(0, "merge", "--check", "changes/" + C44, has=[
+            "would merge (removed GST-1; moved file blocks.md to blocking.md; deleted file guests.md); nothing written",
+            "  would move spec/blocks.md to spec/blocking.md\n  would delete spec/guests.md\n  would move it to"],
+            lacks=["would write"])
+        self.assertEqual(before, self.tree())
+        self.expect(0, "merge", "--date", "2026-12-09", "changes/" + C44, has=[
+            "merged (removed GST-1; moved file blocks.md to blocking.md; deleted file guests.md)",
+            "  moved spec/blocks.md to spec/blocking.md\n  deleted spec/guests.md\n  moved it to "
+            "changes/archive/2026-12-09-" + C44], lacks=["wrote"])
+        with open(os.path.join(EXPECTED, "blocks-after-43.md"), encoding="utf-8") as f:
+            self.assertEqual(self.read("spec/blocking.md"), f.read())
+        self.assertEqual(sorted(os.listdir(self.path("spec"))), ["blocking.md", "events.md", "open-questions.md"])
+        self.expect(0, "lint", has=["3 spec files, 6 rules, 0 changes in flight: clean"])
+
+    def test_a_move_into_new_folders_and_lines_after_it(self):
+        self.change("- blocks.md: retitle `Blocks (BLK)` to `Blocking (BLK)`",
+                    "- blocks.md: move to people/safety/blocking.md",
+                    "- people/safety/blocking.md: add section `Hosts` at the end",
+                    "- BLK-6: move to the end of section `Hosts`", "- BLK-3: move after BLK-6",
+                    before="## Added\n### BLK-6: A host can hide the list.\n\n"
+                           "## Modified\n### BLK-1: A member can block any other member.\n\n")
+        self.expect(0, "stamp", self.C)
+        self.expect(0, "merge", self.C, has=["moved file blocks.md to people/safety/blocking.md",
+                                             "  moved spec/blocks.md to spec/people/safety/blocking.md"])
+        self.assertFalse(os.path.exists(self.path("spec/blocks.md")))
+        self.assertEqual(self.read("spec/people/safety/blocking.md"), "# Blocking (BLK)\n\n## Visibility\n\n"
+                         "### BLK-1: A member can block any other member.\n\n### BLK-2: A blocked member doesn't see "
+                         "the blocker's profile.\n\n## Hosts\n\n### BLK-6: A host can hide the list.\n\n"
+                         "### BLK-3: A block does not hide attendance.\nBoth members still see each other in an "
+                         "event's attendee list.\n")
+        self.expect(0, "lint", has=["clean"])
+        # A later change edits its rules by ID, wherever the file now is, but a line naming the old path is stale.
+        self.change("- blocks.md: add section `X` at the end", n=61, path="changes/61-r.md",
+                    before="## Modified\n### BLK-2: A blocked member sees nothing of the blocker.\n\n")
+        self.expect(0, "stamp", "changes/61-r.md")
+        self.expect(1, "merge", "changes/61-r.md", has=["blocks.md (Restructure): no spec file spec/blocks.md"])
+        self.change(n=61, path="changes/61-r.md",
+                    before="## Modified\n### BLK-2: A blocked member sees nothing of the blocker.\n\n")
+        self.edit("changes/61-r.md", "## Restructure\n\n", "")
+        self.expect(0, "stamp", "changes/61-r.md")
+        self.expect(0, "merge", "changes/61-r.md", has=["wrote spec/people/safety/blocking.md"])
+
+    def test_a_moved_file_keeps_its_mode(self):
+        os.chmod(self.path("spec/blocks.md"), 0o640)
+        self.change("- blocks.md: move to blocking.md")
+        self.expect(0, "merge", self.C)
+        self.assertEqual(stat.S_IMODE(os.stat(self.path("spec/blocking.md")).st_mode), 0o640)
+
+    def test_a_delete_after_removing_the_rules(self):
+        self.change("- guests.md: delete", before=self.REMOVE_GST)
+        self.expect(0, "merge", "--date", "2026-12-07", self.C, has=["merged (removed GST-1; deleted file guests.md)",
+                                                                     "  deleted spec/guests.md"])
+        self.assertFalse(os.path.exists(self.path("spec/guests.md")))
+        self.expect(0, "lint", has=["3 spec files, 6 rules"])
+        # Its prefix and IDs stay taken.
+        self.write("changes/61-a.md", "# A\n\nIssue: #61\n\n## New files\n- guests.md: Guests (GST)\n\n"
+                   "## Added\n### GST-2: A rule.\n")
+        self.expect(1, "merge", "changes/61-a.md", has=["guests.md (New files): prefix GST is taken",
+                                                        "GST-2 (Added): no spec file has the prefix GST"])
+        self.write("changes/61-a.md", "# A\n\nIssue: #61\n\n## Added\n### GST-1: A rule.\n")
+        self.expect(1, "merge", "changes/61-a.md", has=["GST-1 (Added): no spec file has the prefix GST"])
+
+    def test_a_delete_alone_once_earlier_changes_emptied_the_file(self):
+        self.write("changes/61-r.md", "# R\n\nIssue: #61\n\n" + self.REMOVE_GST)
+        self.expect(0, "merge", "changes/61-r.md")
+        self.assertEqual(self.read("spec/guests.md"), "# Guests (GST)\n\n## Invitations\n")
+        self.change("- guests.md: delete")
+        self.expect(0, "merge", self.C, has=["merged (deleted file guests.md)"])
+        self.assertFalse(os.path.exists(self.path("spec/guests.md")))
+
+    def test_emptied_folders_go_and_the_spec_folder_stays(self):
+        self.change("- blocks.md: move to a/b/blocks.md")
+        self.expect(0, "merge", self.C)
+        self.change("- a/b/blocks.md: move to blocks.md", n=61, path="changes/61-r.md")
+        self.expect(0, "merge", "changes/61-r.md")
+        self.assertFalse(os.path.exists(self.path("spec/a")))
+        self.write("spec/sub/keep.txt", "x\n")
+        self.write("spec/sub/deeper/x.md", "# X (XX)\n\n## S\n")
+        self.change("- sub/deeper/x.md: delete", n=62, path="changes/62-r.md")
+        self.expect(0, "merge", "changes/62-r.md")
+        self.assertFalse(os.path.exists(self.path("spec/sub/deeper")))
+        self.assertTrue(os.path.exists(self.path("spec/sub/keep.txt")))
+        for p in ("spec/sub/keep.txt", "spec/events.md", "spec/blocks.md", "spec/open-questions.md"):
+            os.remove(self.path(p))
+        os.rmdir(self.path("spec/sub"))
+        self.change("- guests.md: delete", n=63, path="changes/63-r.md", before=self.REMOVE_GST)
+        self.expect(0, "merge", "changes/63-r.md")
+        self.assertEqual(os.listdir(self.path("spec")), [])
+
+    # refusals
+
+    def test_a_new_path_thats_taken(self):
+        self.write("spec/Notes.md/readme.txt", "x\n")
+        self.write("spec/sub/readme.txt", "x\n")
+        for target, why in (("events.md", "spec/events.md already exists"),
+                            ("Events.md", "spec/Events.md already exists (names are compared as a Mac's disk "
+                                          "compares them: case and Unicode form ignored)"),
+                            ("notes.md", "spec/notes.md already exists"),
+                            ("events.md/x.md", "events.md is a file, not a folder"),
+                            ("EVENTS.md/x.md", "EVENTS.md is a file, not a folder"),
+                            ("Sub/blocks.md", "the folder spec/Sub is spec/sub on disk; spell it the same")):
+            self.change("- blocks.md: move to %s" % target)
+            self.refused("blocks.md (Restructure): " + why)
+
+    def test_a_new_file_where_another_line_moves_or_a_folder_is_spelled_otherwise(self):
+        self.write("spec/sub/readme.txt", "x\n")
+        self.change("- blocks.md: move to x.md", before="## New files\n- x.md/a.md: A (AA)\n- Sub/b.md: B (BB)\n"
+                    "- Events.md: E (EE)\n\n")
+        self.refused("x.md/a.md (New files): x.md is a file, not a folder",
+                     "Sub/b.md (New files): the folder spec/Sub is spec/sub on disk; spell it the same",
+                     "Events.md (New files): spec/Events.md already exists")
+        self.change("- blocks.md: move to x.md/b.md", before="## New files\n- x.md: X (XX)\n\n")
+        self.refused("blocks.md (Restructure): x.md is a file, not a folder")
+
+    def test_new_paths_that_spell_one_folder_two_ways(self):
+        self.change("- blocks.md: move to Sub/blocks.md", "- guests.md: move to sub/guests.md")
+        self.refused("guests.md (Restructure): the folder sub in sub/guests.md, but another of this change's new "
+                     "paths spells it Sub; spell it the same")
+        self.change("- blocks.md: move to people/Safety/blocks.md",
+                    before="## New files\n- People/notes.md: Notes (NTE)\n- people/safety/x.md: X (XX)\n\n")
+        self.refused("people/safety/x.md (New files): the folder people, but another of this change's new paths "
+                     "spells it People", "blocks.md (Restructure): the folder people in people/Safety/blocks.md, but",
+                     "blocks.md (Restructure): the folder people/Safety in people/Safety/blocks.md, but another of "
+                     "this change's new paths spells it people/safety")
+        self.change("- blocks.md: move to sub/blocks.md", "- guests.md: move to sub/guests.md")
+        self.expect(0, "merge", self.C)
+
+    def test_a_failure_after_the_new_files_leaves_no_temp_files(self):
+        self.change("- guests.md: delete", before=self.REMOVE_GST + "## Modified\n### BLK-1: A member can block "
+                    "any other member.\n\n")
+        self.expect(0, "stamp", self.C)
+        real = os.replace
+
+        def fail(src, dst):
+            if os.path.basename(src).startswith(".spec-"):
+                raise OSError("disk full")
+            return real(src, dst)
+        os.replace = fail
+        try:
+            rc = self.in_process("merge", self.C)
+        finally:
+            os.replace = real
+        self.assertEqual(rc, 1, self.out)
+        self.assertIn("merged only in part: disk full", self.out)
+        self.assertIn("removing the files it made", self.out)
+        self.assertEqual([n for n in os.listdir(self.path("spec")) if n.startswith(".spec-")], [])
+        self.assertTrue(os.path.exists(self.path("spec/guests.md")))
+        self.assertTrue(os.path.exists(self.path(self.C)))
+
+    def test_a_delete_of_a_file_with_rules(self):
+        self.change("- blocks.md: delete")
+        self.refused("blocks.md (Restructure): spec/blocks.md still holds BLK-1, BLK-2, BLK-3: remove them under "
+                     "`## Removed`")
+        self.change("- guests.md: delete", before=self.REMOVE_GST + "## Added\n### GST-2: A guest signs in.\n\n")
+        self.refused("guests.md (Restructure): spec/guests.md still holds GST-2: remove it under `## Removed`")
+
+    def test_a_file_with_a_generated_marker_stays(self):
+        for line in ("- events.md: move to e.md", "- events.md: delete"):
+            self.change(line)
+            self.refused("events.md (Restructure): spec/events.md holds a generated block (a `spec-generated` "
+                         "marker), which spec.py doesn't move or delete")
+        self.write("spec/notes.md", "# Notes (NTE)\n\n### NTE-1: A rule.\n```\n<!-- spec-generated: x -->\n```\n")
+        self.expect(0, "lint", has=["clean"])
+        self.change("- notes.md: move to n.md")
+        self.refused("spec/notes.md holds a generated block")
+
+    def test_a_delete_that_leaves_a_citation(self):
+        self.edit("spec/blocks.md", "needs no approval from the blocked member.",
+                  "needs no approval from the blocked member. A guest (GST-1) can't be blocked.")
+        self.change("- guests.md: delete", before=self.REMOVE_GST)
+        self.refused("the merged spec doesn't lint clean:", "BLK-1 cites GST-1")
+
+    def test_writing_is_rechecked_after_planning(self):
+        outside = os.path.join(self.tmp, "outside")
+        os.mkdir(outside)
+        self.change("- blocks.md: move to people/blocks.md")
+        rc = self.in_process("merge", self.C, after_plan=lambda: os.symlink(outside, self.path("spec/people")))
+        self.assertEqual(rc, 1, self.out)
+        self.assertIn("spec/people is a link or a file now, not a folder", self.out)
+        self.assertEqual(os.listdir(outside), [])
+        self.assertTrue(os.path.exists(self.path("spec/blocks.md")))
+        os.remove(self.path("spec/people"))
+        self.change("- blocks.md: move to blocking.md")
+        rc = self.in_process("merge", self.C, after_plan=lambda: self.write("spec/blocking.md", "mine\n"))
+        self.assertEqual(rc, 1, self.out)
+        self.assertIn("spec/blocking.md exists now", self.out)
+        self.assertEqual(self.read("spec/blocking.md"), "mine\n")
+
+    def test_a_file_that_appears_at_the_last_moment_is_never_overwritten(self):
+        self.change("- blocks.md: move to people/blocking.md", "- guests.md: delete",
+                    before=self.REMOVE_GST + "## Modified\n### BLK-1: A member can block any other member.\n\n")
+        self.expect(0, "stamp", self.C)
+        before, dirs = self.tree(), self.folders()
+
+        def plant():
+            os.mkdir(self.path("spec/people"))
+            self.write("spec/people/blocking.md", "mine\n")
+        rc = self.in_process("merge", self.C, after_plan=plant, recheck=lambda *a: [])
+        self.assertEqual(rc, 1, self.out)
+        self.assertIn("nothing merged", self.out)
+        self.assertIn("can't write", self.out)
+        self.assertEqual(self.read("spec/people/blocking.md"), "mine\n")
+        os.remove(self.path("spec/people/blocking.md"))
+        os.rmdir(self.path("spec/people"))
+        self.assertEqual(before, self.tree())
+        self.assertEqual(dirs, self.folders())
+
+    # diff
+
+    def test_diff_shows_moved_and_deleted_files(self):
+        self.change("- blocks.md: move to blocking.md", "- blocking.md: add section `Hosts` at the end",
+                    "- guests.md: delete", before=self.REMOVE_GST)
+        self.expect(0, "diff", self.C, has=[
+            "spec/blocks.md moves to spec/blocking.md (Restructure)\nspec/guests.md is deleted (Restructure)",
+            "--- spec/blocks.md outline now\n+++ spec/blocking.md outline after changes/60-r.md",
+            "+## Hosts", "--- spec/guests.md outline now\n+++ spec/guests.md deleted by changes/60-r.md",
+            "-# Guests (GST)"])
+
+
 class Gate(Repo):
     def gate(self, rc, files, *args, has=()):
         self.write("../changed.txt", "\n".join(files) + "\n")
@@ -1215,7 +1538,7 @@ class Gate(Repo):
         os.remove(self.path("spec/notes.txt"))
         self.commit()
         self.expect(1, "gate", "--base", "main", has=["spec/extra.md: added, but no archived change makes it",
-                                                     "spec/open-questions.md: deleted, but spec.py merge never deletes"])
+                                                     "spec/open-questions.md: deleted, but no archived change the PR adds moves or deletes it"])
 
     def test_an_archived_change_on_the_base_is_never_edited_or_deleted(self):
         arch = "changes/archive/2026-11-30-37-profile-privacy.md"
@@ -1394,6 +1717,92 @@ class Gate(Repo):
         self.expect(1, "gate", "--base", "main", has=[
             arch + ": spec.py merge refuses it here:",
             "BLK-2 (Modified): the new text is the rule as it stands"], lacks=["gate: pass"])
+
+    FILE_OPS = "# R\n\nIssue: #%d\n\n## Removed\n### GST-1\n<!-- spec-base: 1ed09af6 -->\nReason: x\n\n" \
+               "## Restructure\n- blocks.md: move to people/blocking.md\n- guests.md: delete\n"
+
+    def test_a_merged_move_and_delete_pass_and_the_same_by_hand_fails(self):
+        self.on_branch()
+        self.write("changes/60-r.md", self.FILE_OPS % 60)
+        self.expect(0, "merge", "changes/60-r.md")
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=["the spec is the merge base's with 1 archived changes merged in"])
+        arch = os.listdir(self.path("changes/archive"))
+        self.git("reset", "-q", "--hard", "main")
+        os.makedirs(self.path("spec/people"))
+        self.git("mv", "spec/blocks.md", "spec/people/blocking.md")
+        self.git("rm", "-q", "spec/guests.md")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[
+            self.HAND, "spec/blocks.md: deleted, but no archived change the PR adds moves or deletes it",
+            "spec/guests.md: deleted, but no archived change the PR adds moves or deletes it",
+            "spec/people/blocking.md: added, but no archived change makes it"], lacks=["gate: pass"])
+        self.assertEqual(len(arch), 2)
+
+    def test_a_merged_move_with_a_hand_edit_or_a_file_left_behind_fails(self):
+        self.on_branch()
+        self.write("changes/60-r.md", self.FILE_OPS % 60)
+        self.expect(0, "merge", "changes/60-r.md")
+        self.edit("spec/people/blocking.md", "takes effect at once", "takes effect within a day")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[self.HAND, "spec/people/blocking.md:6: differs"],
+                    lacks=["gate: pass"])
+        self.edit("spec/people/blocking.md", "takes effect within a day", "takes effect at once")
+        self.write("spec/guests.md", "# Guests (GST)\n\n## Invitations\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[self.HAND, "spec/guests.md: still there, but an archived "
+                                                                 "change the PR adds moves or deletes it"],
+                    lacks=["gate: pass", "spec/guests.md: added"])
+
+    def test_file_ops_merged_out_of_name_order_pass(self):
+        self.on_branch()
+        self.write("changes/51-r.md", "# R\n\nIssue: #51\n\n## Restructure\n- blocks.md: move to blocking.md\n")
+        self.write("changes/50-r.md", "# R\n\nIssue: #50\n\n## Restructure\n"
+                   "- blocking.md: retitle `Blocks (BLK)` to `Blocking (BLK)`\n")
+        self.expect(0, "merge", "--date", "2026-12-07", "changes/51-r.md")
+        self.expect(0, "merge", "--date", "2026-12-07", "changes/50-r.md")
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=[
+            "with 2 archived changes merged in (in the order changes/archive/2026-12-07-51-r.md, "
+            "changes/archive/2026-12-07-50-r.md)"])
+
+    def test_an_archived_change_that_deletes_a_generated_block_fails(self):
+        self.on_branch()
+        arch = "changes/archive/2026-12-07-60-r.md"
+        self.write(arch, "# R\n\nIssue: #60\n\n## Restructure\n- events.md: delete\n")
+        os.remove(self.path("spec/events.md"))
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[
+            arch + ": spec.py merge refuses it here:", "spec/events.md holds a generated block"],
+            lacks=["gate: pass"])
+
+    def test_a_move_into_a_folder_spelled_otherwise_fails(self):
+        self.write("spec/sub/x.md", "# X (XX)\n\n## S\n")
+        self.on_branch()
+        arch = "changes/archive/2026-12-07-60-r.md"
+        self.write(arch, "# R\n\nIssue: #60\n\n## Restructure\n- blocks.md: move to Sub/blocks.md\n")
+        obj = subprocess.run(["git", "hash-object", "-w", "spec/blocks.md"], cwd=self.d, capture_output=True,
+                             text=True, check=True, env=dict(os.environ, **GIT_ENV)).stdout.strip()
+        self.git("update-index", "--add", "--cacheinfo", "100644,%s,spec/Sub/blocks.md" % obj)
+        self.git("rm", "-q", "--cached", "spec/blocks.md")
+        self.git("add", arch)
+        self.git("commit", "-qm", "x")
+        self.expect(1, "gate", "--base", "main", has=["blocks.md (Restructure): the folder spec/Sub is spec/sub on "
+                                                     "disk; spell it the same"], lacks=["gate: pass"])
+
+    def test_file_ops_alone_dont_vouch_for_behavior(self):
+        self.on_branch()
+        self.write("src/a.ts", "x\n")
+        self.write("changes/60-r.md", "# R\n\nIssue: #60\n\n## Restructure\n- blocks.md: move to blocking.md\n")
+        self.expect(0, "merge", "changes/60-r.md")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[
+            "gate: fail, 1 behavior files changed and the changes it merged only restructure the spec"],
+            lacks=[self.HAND])
+        self.write("changes/61-r.md", self.FILE_OPS.replace("- blocks.md: move to people/blocking.md\n", "") % 61)
+        self.expect(0, "merge", "changes/61-r.md")
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=["with 2 archived changes merged in"])
 
     def tree_commit(self, path, text):
         """Commits a file at path with git's plumbing, so a case-insensitive disk can't fold its name."""
