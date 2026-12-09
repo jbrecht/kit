@@ -50,7 +50,25 @@ MAX_READ = 5 * 1024 * 1024
 MAX_ADDED = 100      # archived changes one PR may add
 MAX_ORDERS = 5       # up to this many, the gate tries every order
 ARCHIVE_NAME_RE = re.compile(r"^([0-9]{4}-[0-9]{2}-[0-9]{2})-([1-9][0-9]{0,9})-")
-SECTIONS = ("New files", "Added", "Modified", "Removed")
+SECTIONS = ("New files", "Added", "Modified", "Removed", "Restructure")
+_NAME = r"`([^`]+)`"
+_FILE = r"([A-Za-z0-9_][A-Za-z0-9_./-]*\.md)"
+_RID = r"(" + PREFIX + r"-[1-9][0-9]*)"
+RETITLE_RE = re.compile(r"^- " + _FILE + r": retitle " + _NAME + r" to " + _NAME + r"$")
+RENAME_RE = re.compile(r"^- " + _FILE + r": rename section " + _NAME + r" to " + _NAME + r"$")
+ADD_SECTION_RE = re.compile(r"^- " + _FILE + r": add section " + _NAME +
+                            r" (?:at the (start|end)|after " + _RID + r"|after section " + _NAME + r")$")
+MOVE_RE = re.compile(r"^- " + _RID + r": move (?:after " + _RID + r"|to the (start|end) of section " + _NAME + r")$")
+TITLE_NAME_RE = re.compile(r"^(\S.*?) \((" + PREFIX + r")\)$")
+RESTRUCTURE_FORMS = ("a restructure line is `- <file>: retitle …`, `- <file>: add section …`, "
+                     "`- <file>: rename section …` or `- <ID>: move …`, as spec-format.md › Change files gives them")
+MAX_NAME = 60   # a heading is a label: behavior goes in a rule
+NAME_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp", "Co")
+# Unicode's default-ignorable code points outside those categories, which render as nothing: letters, marks and
+# unassigned ones (listed, not refused as a category, since what's unassigned depends on the Python's Unicode).
+IGNORABLE = ((0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x2065, 0x2065),
+             (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0xE0000, 0xE0FFF))
+CLOSING_HASHES_RE = re.compile(r"(?:^|\s)#+$")
 BANNED = ["previously", "formerly", "used to", "no longer", "for now", "for the time being",
           "at the moment", "TBD", "TODO", "we decided"]
 OQ = "OQ"
@@ -461,6 +479,33 @@ class Entry:
         self.content = []      # Added and Modified: the rule as it will read, heading first
 
 
+class Op:
+    """One `## Restructure` line. kind: retitle, rename, add or move. target: a file's name in the spec folder,
+    or for a move a rule ID. names: retitle and rename (old, new); add (new,). place, for add and move:
+    ("start",), ("end",), ("after", ID), ("section start", name) or ("section end", name)."""
+
+    def __init__(self, kind, at, target, names=(), place=None):
+        self.kind, self.at, self.target, self.names, self.place = kind, at, target, names, place
+
+    def label(self):
+        return "%s (Restructure)" % self.target
+
+
+def name_problem(name):
+    """Why a name in a restructure line can't be one, or None."""
+    if name != name.strip():
+        return "has a space at its start or end"
+    if any(unicodedata.category(c) in NAME_CATEGORIES or any(a <= ord(c) <= b for a, b in IGNORABLE) for c in name):
+        return "holds a control, format, private-use or invisible character"
+    if CLOSING_HASHES_RE.search(name):
+        return "ends in `#`s, which Markdown drops from a heading"
+    if "<" in name or ">" in name or "&" in name:
+        return "holds `<`, `>` or `&`, which Markdown can read as markup or a character reference"
+    if unicodedata.normalize("NFC", name) != name:
+        return "isn't in Unicode's composed form (NFC)"
+    return None
+
+
 class Change:
     def __init__(self, cfg, path, text):
         self.path, self.rel = path, cfg.rel(path)
@@ -468,6 +513,7 @@ class Change:
         self.title = self.issue = None
         self.new_files = []   # (name, title, prefix, line index)
         self.entries = []
+        self.restructure = []   # Op, in the change's order
         self.errors = []
         self.base_errors = 0   # how many of errors are about spec-base alone, which stamp fixes
         self.parse(cfg)
@@ -531,6 +577,15 @@ class Change:
                 else:
                     self.new_files.append((m.group(1), m.group(2), m.group(3), i))
                 continue
+            if section == "Restructure":
+                if kind == "blank":
+                    continue
+                op = parse_op(self.lines[i], i) if kind == "text" else None
+                if op is None:
+                    self.err(i, RESTRUCTURE_FORMS)
+                else:
+                    self.restructure.append(op)
+                continue
             if kind == "heading" and lvl == 3:
                 stray = False
                 rx = BARE_ID_RE if section == "Removed" else RULE_HEAD_RE
@@ -576,8 +631,9 @@ class Change:
             self.err(open_fence, "a code block that never closes")
         if open_gen is not None:
             self.err(open_gen, "a change can't hold a generated block")
-        if not self.entries:
-            self.err(t, "a change has at least one rule under `## Added`, `## Modified` or `## Removed`")
+        if not self.entries and not self.restructure:
+            self.err(t, "a change has at least one rule under `## Added`, `## Modified` or `## Removed`, "
+                        "or a line under `## Restructure`")
         ids = {}
         for e in self.entries:
             while e.content and not e.content[-1].strip():
@@ -616,6 +672,83 @@ class Change:
             names.add(name.lower())
             if prefix == OQ:
                 self.err(i, "%s: OQ is the open questions file's prefix" % name)
+        self.check_restructure(cfg)
+
+    def check_restructure(self, cfg):
+        """The checks a restructure line passes on its own, before merge holds it against the spec."""
+        removed = {e.id for e in self.entries if e.section == "Removed"}
+        moved = {}
+        for op in self.restructure:
+            i, who = op.at, op.label()
+            if op.kind != "move":
+                parts = op.target.split("/")
+                if ".." in parts or "." in parts or "" in parts:
+                    self.err(i, "%s: a file's name stays inside the spec folder, with no empty, `.` or `..` "
+                                "folder" % who)
+            new = op.names[-1:] if op.kind in ("retitle", "rename", "add") else ()
+            named = list(op.names) + ([op.place[1]] if op.place and op.place[0].startswith("section") else [])
+            for name in named:
+                why = name_problem(name)
+                if why:
+                    self.err(i, "%s: `%s` %s" % (who, name, why))
+            for name in new:
+                label = TITLE_NAME_RE.match(name).group(1) if op.kind == "retitle" and TITLE_NAME_RE.match(name) else name
+                if len(label) > MAX_NAME:
+                    self.err(i, "%s: a name is at most %d characters: a heading is a label, and behavior goes in a "
+                                "rule" % (who, MAX_NAME))
+                if label.endswith((".", "!", "?", ";")):
+                    self.err(i, "%s: `%s` ends like a sentence: a heading is a label, and behavior goes in a rule" % (
+                        who, name))
+                if op.target != cfg.open_questions:
+                    for p in banned_in(cfg, name):
+                        self.err(i, "%s: \"%s\": the spec says only what is true now" % (who, p))
+            if op.kind == "retitle":
+                old, newt = (TITLE_NAME_RE.match(n) for n in op.names)
+                if not old or not newt:
+                    self.err(i, "%s: a title is `<Title> (<PREFIX>)`" % who)
+                elif old.group(2) != newt.group(2):
+                    self.err(i, "%s: a title keeps its prefix (%s, not %s): a rule moves to another prefix only "
+                                "as a removal plus an addition with a new ID" % (who, old.group(2), newt.group(2)))
+                elif op.names[0] == op.names[1]:
+                    self.err(i, "%s: the new title is the old one" % who)
+            elif op.kind in ("rename", "add"):
+                if LOOKS_LIKE_ID.match(op.names[-1]):
+                    self.err(i, "%s: `%s` looks like a rule; a section's name doesn't start with an ID" % (
+                        who, op.names[-1]))
+                if op.kind == "rename" and op.names[0] == op.names[1]:
+                    self.err(i, "%s: the new name is the old one" % who)
+            if op.kind == "move":
+                if op.target in moved:
+                    self.err(i, "%s: %s is also moved on line %d: a rule moves once in a change" % (
+                        who, op.target, moved[op.target] + 1))
+                moved.setdefault(op.target, i)
+                if op.target in removed:
+                    self.err(i, "%s: %s is under `## Removed`" % (who, op.target))
+            if op.place and op.place[0] == "after":
+                if op.place[1] == op.target:
+                    self.err(i, "%s: a rule can't go after itself" % who)
+                elif op.kind == "move" and op.place[1].split("-")[0] != op.target.split("-")[0]:
+                    self.err(i, "%s: %s is in another file: a rule moves only within its file; to another, "
+                                "remove it and add it with a new ID" % (who, op.place[1]))
+
+
+def parse_op(line, i):
+    m = RETITLE_RE.match(line)
+    if m:
+        return Op("retitle", i, m.group(1), (m.group(2), m.group(3)))
+    m = RENAME_RE.match(line)
+    if m:
+        return Op("rename", i, m.group(1), (m.group(2), m.group(3)))
+    m = ADD_SECTION_RE.match(line)
+    if m:
+        place = ((m.group(3),) if m.group(3) else ("after", m.group(4)) if m.group(4)
+                 else ("section end", m.group(5)))
+        return Op("add", i, m.group(1), (m.group(2),), place)
+    m = MOVE_RE.match(line)
+    if m:
+        place = ("after", m.group(2)) if m.group(2) else ("section %s" % m.group(3), m.group(4))
+        return Op("move", i, m.group(1), (), place)
+    return None
 
 
 def in_flight(cfg):
@@ -790,9 +923,9 @@ def cmd_diff(cfg, args):
         if e.section == "Added":
             print("+++ %s (Added, to the %s file)" % (e.id, e.prefix))
             for ln in e.content:
-                print("+" + ln)
+                print(shown("+" + ln))
         elif not r:
-            print("??? %s (%s): %s" % (e.id, e.section, spec.why_missing(e.id).replace("which ", "")))
+            print(shown("??? %s (%s): %s" % (e.id, e.section, spec.why_missing(e.id).replace("which ", ""))))
             rc = 1
         else:
             now = r.content(f.lines)
@@ -801,8 +934,34 @@ def cmd_diff(cfg, args):
             after = e.content if e.section == "Modified" else []
             for ln in difflib.unified_diff(now, after, "%s:%d %s now" % (f.rel, r.start + 1, e.id),
                                            "%s %s (%s)" % (ch.rel, e.id, e.section), lineterm="", n=99):
-                print(ln)
+                print(shown(ln))
         print()
+    if ch.restructure:
+        fails, result = plan_merge(cfg, spec, ch, DiskView())
+        if fails:
+            print(shown("??? %s: the merge would refuse it:" % ch.rel))
+            for f in fails:
+                print("  " + shown(f.rstrip()))
+            return 1
+        paths = []
+        for op in ch.restructure:
+            if op.kind == "move":
+                f = spec.by_prefix.get(op.target.split("-")[0])
+                p = f.path if f else next((os.path.join(cfg.spec, n[0]) for n in ch.new_files
+                                           if n[2] == op.target.split("-")[0]), None)
+            else:
+                p = os.path.join(cfg.spec, op.target)
+            if p and p not in paths:
+                paths.append(p)
+        old = {f.path: f.lines for f in spec.files}
+        for p in paths:
+            before = old.get(p, [])
+            after = split_lines(result[p]) if p in result else before
+            for ln in difflib.unified_diff(Outline(before).marks(before), Outline(after).marks(after),
+                                           "%s outline now" % cfg.rel(p), "%s outline after %s" % (cfg.rel(p), ch.rel),
+                                           lineterm="", n=99):
+                print(shown(ln))
+            print()
     return rc
 
 
@@ -830,6 +989,157 @@ def render(chunks):
     while lines and not lines[-1].strip():
         lines.pop()
     return "\n".join(lines) + "\n"
+
+
+class Outline:
+    """Where a spec file's title, `##` sections and rules are, by classify()'s kinds, so a heading inside a
+    code block or a generated block never counts. rules: id -> (start, end past its last non-blank line,
+    boundary where the next heading, generated block or the end starts)."""
+
+    def __init__(self, lines):
+        kinds, _, _ = classify(lines)
+        self.n = len(lines)
+        self.title, self.sections, self.rules, cur = None, [], {}, None
+        for i, (kind, lvl, txt) in enumerate(kinds):
+            if (kind == "heading" and lvl <= 3) or kind == "genopen":
+                if cur:
+                    self.rules[cur[0]] = (cur[1], cur[2], i)
+                cur = None
+            if kind == "heading" and lvl == 1 and self.title is None:
+                self.title = (i, txt)
+            elif kind == "heading" and lvl == 2:
+                self.sections.append((i, txt))
+            elif kind == "heading" and lvl == 3:
+                m = RULE_HEAD_RE.match(txt)
+                if m:
+                    cur = [m.group(1), i, i + 1]
+            elif kind in ("heading", "text", "code") and cur:
+                cur[2] = i + 1
+        if cur:
+            self.rules[cur[0]] = (cur[1], cur[2], self.n)
+
+    def named(self, name):
+        """(the line of the one section named exactly name or None, how many sections it names but for case
+        or Unicode form)."""
+        exact = [i for i, n in self.sections if n == name]
+        return (exact[0] if len(exact) == 1 else None), sum(1 for _, n in self.sections if fold(n) == fold(name))
+
+    def section_end(self, at):
+        """Where the section whose heading is at line `at` ends: the next `##` heading, or the end of the file."""
+        return next((i for i, _ in self.sections if i > at), self.n)
+
+    def marks(self, lines):
+        """The title, `##` and rule headings, as `diff` shows a file's outline."""
+        out = [(self.title[0], lines[self.title[0]].strip())] if self.title else []
+        out += [(i, "## " + n) for i, n in self.sections]
+        out += [(s, "### " + rid) for rid, (s, _, _) in self.rules.items()]
+        return [t for _, t in sorted(out)]
+
+
+def put(lines, at, block):
+    """lines with block put in at line `at`, or with nothing when block is empty, and the blank lines around
+    that spot made one (none at the end of the file)."""
+    a = at
+    while a > 0 and not lines[a - 1].strip():
+        a -= 1
+    b = at
+    while b < len(lines) and not lines[b].strip():
+        b += 1
+    mid = ([""] if a > 0 and block else []) + block + ([""] if b < len(lines) else [])
+    return lines[:a] + mid + lines[b:]
+
+
+def restructure(cfg, spec, ch, chunks, file_of, removed, touched):
+    """Applies ch's `## Restructure` lines in order to chunks, after every other edit. Returns the refusals."""
+    fails, cur = [], {}
+    moved = {op.target for op in ch.restructure if op.kind == "move"}
+
+    def lines_of(p):
+        if p not in cur:
+            cur[p] = split_lines(render(chunks[p]))
+        return cur[p]
+
+    def section(o, rel, name, who):
+        at, count = o.named(name)
+        if count > 1:
+            fails.append("%s: `%s` names %d sections in %s; a change can't tell them apart" % (who, name, count, rel))
+        elif at is None:
+            fails.append("%s: no section `%s` in %s" % (who, name, rel))
+        else:
+            return at
+        return None
+
+    def place(o, rel, op, who):
+        kind = op.place[0]
+        if kind == "start":
+            return o.title[0] + 1
+        if kind == "end":
+            return o.n
+        if kind == "after":
+            rid = op.place[1]
+            if rid in o.rules:
+                return o.rules[rid][2]
+            fails.append("%s: after %s, %s" % (who, rid, "which this change removes" if rid in removed else
+                                               "which isn't a rule in %s" % rel))
+            return None
+        at = section(o, rel, op.place[1], who)
+        if at is None:
+            return None
+        return at + 1 if kind == "section start" else o.section_end(at)
+
+    for op in ch.restructure:
+        who = op.label()
+        if op.kind == "move":
+            p = file_of.get(op.target.split("-")[0])
+            if p is None or op.target not in Outline(lines_of(p)).rules:
+                fails.append("%s: %s, %s" % (who, op.target, "which this change removes" if op.target in removed
+                                              else spec.why_missing(op.target)))
+                continue
+        else:
+            p = os.path.join(cfg.spec, op.target)
+            if p not in chunks:
+                fails.append("%s: no spec file %s" % (who, cfg.rel(p)))
+                continue
+        rel, lines = cfg.rel(p), lines_of(p)
+        o = Outline(lines)
+        if op.kind == "retitle":
+            if o.title is None or o.title[1] != op.names[0]:
+                fails.append("%s: %s's title is `%s`, not `%s`" % (who, rel, o.title[1] if o.title else "", op.names[0]))
+                continue
+            lines[o.title[0]] = "# " + op.names[1]
+        elif op.kind == "rename":
+            at = section(o, rel, op.names[0], who)
+            if at is None:
+                continue
+            if any(fold(n) == fold(op.names[1]) for i, n in o.sections if i != at):
+                fails.append("%s: %s already has a section `%s`" % (who, rel, op.names[1]))
+                continue
+            lines[at] = "## " + op.names[1]
+        elif op.kind == "add":
+            if o.named(op.names[0])[1]:
+                fails.append("%s: %s already has a section `%s`" % (who, rel, op.names[0]))
+                continue
+            at = place(o, rel, op, who)
+            if at is None:
+                continue
+            cur[p] = put(lines, at, ["## " + op.names[0]])
+        else:
+            start, end, boundary = o.rules[op.target]
+            body = lines[start:end]
+            rest = put(lines[:start] + lines[boundary:], start, [])
+            at = place(Outline(rest), rel, op, who)
+            if at is None:
+                continue
+            cur[p] = put(rest, at, body)
+    for e in ch.entries:
+        if e.section == "Added" and e.after in moved and e.id not in moved:
+            fails.append("%s (Restructure): %s is %s's spec-after; move %s too, or point its spec-after at a rule "
+                         "that stays" % (e.after, e.after, e.id, e.id))
+    for p, lines in cur.items():
+        if lines != split_lines(render(chunks[p])):
+            chunks[p] = [Chunk(lines)]
+            touched.add(p)
+    return fails
 
 
 def write_temp(path, text):
@@ -955,6 +1265,9 @@ def plan_merge(cfg, spec, ch, view, extra=()):
             fails.append("%s (%s): %s changed after this change was stamped (base %s, now %s). "
                          "Reconcile, then run spec.py stamp." % (e.id, e.section, e.id, e.base, now))
             continue
+        if e.section == "Modified" and rule_hash(e.content) == now:
+            fails.append("%s (Modified): the new text is the rule as it stands; take it out of the change" % e.id)
+            continue
         p, k = locate(e.id)
         if e.section == "Removed":
             chunks[p][k] = None
@@ -1018,8 +1331,12 @@ def plan_merge(cfg, spec, ch, view, extra=()):
             cs.append(new)
         touched.add(p)
 
+    if ch.restructure:
+        fails += restructure(cfg, spec, ch, chunks, file_of, removed, touched)
     if fails:
         return fails, {}
+    if not touched:
+        return ["the change leaves the spec as it is: there's nothing to merge"], {}
 
     # Lint the result as a whole before writing any of it.
     result = {p: render(cs) for p, cs in chunks.items()}
@@ -1090,6 +1407,12 @@ def summary(ch):
             parts.append("%s %s" % (s.lower(), ", ".join(ids)))
     if ch.new_files:
         parts.append("new files %s" % ", ".join(n[0] for n in ch.new_files))
+    files = sorted({op.target for op in ch.restructure if op.kind != "move"})
+    if files:
+        parts.append("restructured %s" % ", ".join(files))
+    moved = [op.target for op in ch.restructure if op.kind == "move"]
+    if moved:
+        parts.append("moved %s" % ", ".join(moved))
     return "; ".join(parts)
 
 
@@ -1099,9 +1422,9 @@ def next_free(spec, prefix, ch):
 
 
 def refuse(ch, fails):
-    print("%s: nothing merged" % ch.rel)
+    print(shown("%s: nothing merged" % ch.rel))
     for f in fails:
-        print("  " + f.rstrip())
+        print("  " + shown(f.rstrip()))
     return 1
 
 
@@ -1198,7 +1521,8 @@ def git_blobs(git, objs):
 
 def check_history(cfg, git, mb, head, raw):
     """Problems with how the PR changed the spec and the archive, how many archived changes it adds, the order
-    they matched in when not name order, and the spec files whose generated blocks' contents changed.
+    they matched in when not name order, the spec files whose generated blocks' contents changed, and how many
+    of the changes hold a rule (one that only restructures describes no behavior).
     The spec must be the merge base's with those changes merged in some order (name order first), and the
     archive must only gain .md files. raw: (status, path) for each file the diff of mb and head lists."""
     top = cfg.base
@@ -1226,9 +1550,9 @@ def check_history(cfg, git, mb, head, raw):
             problems.append("%s: named like a folder of the spec but for case or Unicode form, which a Mac's "
                             "disk ignores" % path)
     if not touched or problems:
-        return problems, 0, None, []
+        return problems, 0, None, [], 0
     if len(added) > MAX_ADDED:
-        return ["%d archived changes in one PR; the gate replays at most %d" % (len(added), MAX_ADDED)], 0, None, []
+        return ["%d archived changes in one PR; the gate replays at most %d" % (len(added), MAX_ADDED)], 0, None, [], 0
 
     mb_tree, head_tree = git_tree(git, mb), git_tree(git, head)
     mb_spec = [e for e in mb_tree if under_rel(e[0], spec_rel)]
@@ -1250,7 +1574,7 @@ def check_history(cfg, git, mb, head, raw):
         elif any("\udc80" <= c <= "\udcff" for c in path):
             problems.append("%s: a name that isn't UTF-8" % path)
     if problems:
-        return sorted(set(problems)), 0, None, []
+        return sorted(set(problems)), 0, None, [], 0
 
     blobs = git_blobs(git, [e[2] for e in md(mb_spec) + mb_arch + md(head_spec) + head_arch])
 
@@ -1266,7 +1590,7 @@ def check_history(cfg, git, mb, head, raw):
     base_archive = {p: Change(cfg, p, t) for p, t in texts(mb_arch).items()}
     changes = sorted(((p, Change(cfg, p, t)) for p, t in texts(head_arch).items()), key=lambda x: archive_order(x[0]))
     if problems:
-        return problems, 0, None, []
+        return problems, 0, None, [], 0
 
     def differences(want, got):
         out = []
@@ -1322,20 +1646,20 @@ def check_history(cfg, git, mb, head, raw):
             problems.append("(replayed in name order%s)" % (
                 "; no other order matches either" if len(changes) <= MAX_ORDERS else
                 ", the only order the gate tries past %d changes" % MAX_ORDERS))
-        return problems, 0, None, []
+        return problems, 0, None, [], 0
     if changes and not differences(base_files, found[0]):
-        return ["the archived changes this PR adds change nothing in the spec"], 0, None, []
+        return ["the archived changes this PR adds change nothing in the spec"], 0, None, [], 0
     after = Spec(cfg, files=head_files, archive=found[1])
     if after.problems:
         return ["the PR's spec doesn't lint clean:"] + [
-            "  %s:%d: %s" % (rel, ln, msg) if ln else "  %s: %s" % (rel, msg) for rel, ln, msg in after.problems], 0, None, []
+            "  %s:%d: %s" % (rel, ln, msg) if ln else "  %s: %s" % (rel, msg) for rel, ln, msg in after.problems], 0, None, [], 0
     regenerated = [cfg.rel(p) for p in sorted(head_files) if generated(head_files[p]) != generated(found[0][p])]
-    return [], len(changes), order and [cfg.rel(p) for p in order], regenerated
+    return [], len(changes), order and [cfg.rel(p) for p in order], regenerated, sum(1 for _, c in changes if c.entries)
 
 
 def cmd_gate(cfg, args):
     links, raw = set(), []
-    history, merged, order, regenerated, replayed = [], 0, None, [], False
+    history, merged, order, regenerated, replayed, ruled = [], 0, None, [], False, 0
     if args.base:
         if args.base.startswith("-"):
             die("--base takes a ref, not %r" % args.base)
@@ -1399,7 +1723,7 @@ def cmd_gate(cfg, args):
                 die("%s has moved the spec's folders since this branch left it: merge %s in first"
                     % (args.base, args.base))
             replayed = True
-            history, merged, order, regenerated = check_history(cfg, git, mb, head, raw)
+            history, merged, order, regenerated, ruled = check_history(cfg, git, mb, head, raw)
         elif args.new_config:
             print("gate: %s has no %s; using this branch's (--new-config). How the spec changes is checked "
                   "from the next PR on." % (args.base, rel))
@@ -1457,7 +1781,7 @@ def cmd_gate(cfg, args):
     if not args.base and spec_touched:
         print("gate: --files can't check how the spec changed; CI runs gate --base")
     rc = 1 if history else 0
-    spec_ok = merged > 0 if replayed else spec_touched
+    spec_ok = ruled > 0 if replayed else spec_touched
     if not behavior:
         if not rc:
             print("gate: pass, no behavior files changed")
@@ -1471,7 +1795,8 @@ def cmd_gate(cfg, args):
             print("gate: pass, labeled %s: %s" % (cfg.label, shown(m.group(1).strip())))
         return rc
     print("gate: fail, %d behavior files changed and %s:" % (
-        len(behavior), "%s holds no merged change the gate could confirm" % cfg.rel(cfg.spec) if replayed
+        len(behavior), "the changes it merged only restructure the spec" if replayed and merged
+        else "%s holds no merged change the gate could confirm" % cfg.rel(cfg.spec) if replayed
         else "%s didn't" % cfg.rel(cfg.spec)))
     for rel in behavior[:20]:
         print("  " + shown(rel))

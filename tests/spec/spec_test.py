@@ -15,6 +15,7 @@ SCRIPT = os.path.join(os.path.dirname(os.path.dirname(HERE)), "plugins", "kit", 
 FIXTURE = os.path.join(HERE, "fixture")
 EXPECTED = os.path.join(HERE, "expected")
 C42 = "changes/42-hosts-see-blocks.md"
+C43 = "43-hosts-get-a-section.md"   # in expected/: the fixture keeps one change in flight
 GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
            "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
 
@@ -427,14 +428,16 @@ class Diff(Repo):
 
 class Doc(unittest.TestCase):
     def test_worked_example_is_the_fixture(self):
-        """spec-format.md's worked example: before, the change and after are the fixture's files."""
+        """spec-format.md's worked example: before, the change and after are the fixture's files, and so are
+        the restructure that follows it and the file after that."""
         with open(os.path.join(os.path.dirname(SCRIPT), "spec-format.md"), encoding="utf-8") as f:
             doc = f.read()
         example = doc[doc.index("## A worked example"):]
-        blocks = [b[:b.index("```\n")] for b in example.split("```markdown\n")[1:]][:3]
+        blocks = [b[:b.index("```\n")] for b in example.split("```markdown\n")[1:]][:5]
         wanted = [os.path.join(FIXTURE, "spec", "blocks.md"), os.path.join(FIXTURE, C42),
-                  os.path.join(EXPECTED, "blocks-after-42.md")]
-        self.assertEqual(len(blocks), 3)
+                  os.path.join(EXPECTED, "blocks-after-42.md"), os.path.join(EXPECTED, C43),
+                  os.path.join(EXPECTED, "blocks-after-43.md")]
+        self.assertEqual(len(blocks), 5)
         for block, path in zip(blocks, wanted):
             with open(path, encoding="utf-8") as f:
                 self.assertEqual(block, f.read(), path)
@@ -799,6 +802,311 @@ class Merge(Repo):
         self.assertEqual(before, self.tree())
 
 
+FORMS = "a restructure line is `- <file>: retitle …`"
+BLOCKS_RESTRUCTURED = """# Blocks (BLK)
+
+## Intro
+
+## Visibility
+
+## Profiles
+
+### BLK-1: A member can block another member.
+Blocking takes effect at once and needs no approval from the blocked member.
+
+### BLK-2: A blocked member doesn't see the blocker's profile.
+
+## Events
+
+### BLK-3: A block does not hide attendance.
+Both members still see each other in an event's attendee list.
+
+## Last
+"""
+
+
+class Restructure(Repo):
+    """A change's `## Restructure` lines: lint on their own, merge in order after every other edit, and the
+    refusals, each of which writes nothing."""
+    C = "changes/60-r.md"
+
+    def change(self, *lines, before=""):
+        self.write(self.C, "# R\n\nIssue: #60\n\n%s## Restructure\n%s\n" % (before, "\n".join(lines)))
+
+    def lint_has(self, *has):
+        self.expect(1, "lint", has=has)
+
+    def refused(self, *has):
+        before = self.tree()
+        self.expect(1, "merge", self.C, has=("changes/60-r.md: nothing merged",) + has)
+        self.assertEqual(before, self.tree(), "a refused merge wrote something")
+
+    # lint
+
+    def test_a_restructure_only_change_lints_clean(self):
+        self.expect(0, "merge", C42)
+        shutil.copy(os.path.join(EXPECTED, C43), self.path("changes/" + C43))
+        self.expect(0, "lint", has=["1 changes in flight: clean"])
+
+    def test_a_line_that_isnt_a_form(self):
+        for line in ("- blocks.md: delete", "- blocks.md: rename section Visibility to Members",
+                     "### BLK-1: A member can block another member.", "<!-- spec-after: BLK-1 -->",
+                     "- blocks.md: add section `X` somewhere", "- BLK-01: move after BLK-2",
+                     "- /blocks.md: add section `X` at the end", "* BLK-1: move after BLK-2"):
+            self.change(line)
+            self.lint_has(FORMS)
+
+    def test_a_line_in_a_code_block_is_never_applied(self):
+        self.change("```", "- blocks.md: add section `X` at the end", "```")
+        self.lint_has("changes/60-r.md:6: " + FORMS, "changes/60-r.md:7: " + FORMS)
+        self.expect(1, "merge", self.C, has=["nothing merged"])
+
+    def test_names_a_line_cant_use(self):
+        bad = {" Lead": "has a space at its start or end",
+               "Right\u202eto left": "holds a control, format",
+               "Tab\there": "holds a control, format",
+               "Line\u2028break": "holds a control, format",
+               "Hangul\u3164filler": "invisible character",
+               "Variation\ufe0f": "invisible character",
+               "Tag\U000e0100": "invisible character",
+               "Unassigned\u2065": "invisible character",
+               "Special\ufff3": "invisible character",
+               "Hosts ##": "ends in `#`s", "#": "ends in `#`s",
+               "<b>Bold</b>": "holds `<`, `>` or `&`",
+               "Hosts&#8203;": "holds `<`, `>` or `&`",
+               "Cafe\u0301": "isn't in Unicode's composed form",
+               "x" * 61: "a name is at most 60 characters", "Blocks are never enforced.": "ends like a sentence",
+               "Who sees what?": "ends like a sentence", "For now": "\"for now\": the spec says only",
+               "BLK-9 and more": "looks like a rule"}
+        for name, why in bad.items():
+            self.change("- blocks.md: add section `%s` at the end" % name)
+            self.lint_has(why)
+        self.change("- blocks.md: add section `%s` at the end" % ("x" * 60))
+        self.expect(0, "lint")
+        self.change("- blocks.md: retitle `Blocks (BLK)` to `%s (BLK)`" % ("x" * 60))
+        self.expect(0, "lint")
+        self.change("- blocks.md: retitle `Blocks (BLK)` to `%s (BLK)`" % ("x" * 61))
+        self.lint_has("a name is at most 60 characters")
+        self.change("- blocks.md: retitle `Blocks (BLK)` to `Blocks are advisory and never enforced! (BLK)`")
+        self.lint_has("ends like a sentence")
+        self.change("- BLK-1: move to the end of section `Cafe\u0301`")
+        self.lint_has("isn't in Unicode's composed form")
+
+    def test_the_open_questions_file_may_use_banned_phrases(self):
+        self.change("- open-questions.md: add section `For now` at the end")
+        self.expect(0, "lint")
+
+    def test_a_retitle_keeps_its_prefix_and_changes_something(self):
+        self.change("- blocks.md: retitle `Blocks (BLK)` to `Mutes (MUT)`")
+        self.lint_has("a title keeps its prefix (BLK, not MUT)")
+        self.change("- blocks.md: retitle `Blocks (BLK)` to `Blocks (BLK)`")
+        self.lint_has("the new title is the old one")
+        self.change("- blocks.md: retitle `Blocks` to `Blocking (BLK)`")
+        self.lint_has("a title is `<Title> (<PREFIX>)`")
+
+    def test_a_rename_changes_something(self):
+        self.change("- blocks.md: rename section `Visibility` to `Visibility`")
+        self.lint_has("the new name is the old one")
+
+    def test_what_a_move_cant_do(self):
+        self.change("- BLK-1: move after BLK-3", "- BLK-1: move after BLK-2")
+        self.lint_has("BLK-1 is also moved on line 6: a rule moves once in a change")
+        self.change("- BLK-1: move after BLK-1")
+        self.lint_has("a rule can't go after itself")
+        self.change("- BLK-1: move after EVT-1")
+        self.lint_has("EVT-1 is in another file: a rule moves only within its file")
+        self.change("- BLK-2: move after BLK-3",
+                    before="## Removed\n### BLK-2\n<!-- spec-base: 060b345d -->\nReason: x\n\n")
+        self.lint_has("BLK-2 (Restructure): BLK-2 is under `## Removed`")
+
+    def test_a_file_name_stays_inside_the_spec(self):
+        for name in ("a/../blocks.md", "a//blocks.md", "a/./blocks.md"):
+            self.change("- %s: add section `X` at the end" % name)
+            self.lint_has("a file's name stays inside the spec folder")
+        self.change("- ./blocks.md: add section `X` at the end")
+        self.lint_has(FORMS)
+
+    # merge
+
+    def test_merge_matches_the_second_worked_example(self):
+        self.expect(0, "merge", "--date", "2026-12-07", C42)
+        shutil.copy(os.path.join(EXPECTED, C43), self.path("changes/" + C43))
+        before = self.tree()
+        self.expect(0, "merge", "--check", "changes/" + C43,
+                    has=["would merge (restructured blocks.md; moved BLK-4)", "would write spec/blocks.md"])
+        self.assertEqual(before, self.tree())
+        self.expect(0, "merge", "--date", "2026-12-08", "changes/" + C43,
+                    has=["merged (restructured blocks.md; moved BLK-4)"], lacks=["events.md"])
+        with open(os.path.join(EXPECTED, "blocks-after-43.md"), encoding="utf-8") as f:
+            self.assertEqual(self.read("spec/blocks.md"), f.read())
+        self.assertTrue(os.path.exists(self.path("changes/archive/2026-12-08-" + C43)))
+        self.expect(0, "lint", has=["0 changes in flight: clean"])
+
+    def test_every_place_a_section_or_a_rule_can_go(self):
+        self.change("- blocks.md: add section `Intro` at the start",
+                    "- blocks.md: add section `Profiles` after BLK-1",
+                    "- blocks.md: add section `Events` after section `Profiles`",
+                    "- BLK-3: move to the start of section `Events`",
+                    "- BLK-1: move to the end of section `Profiles`",
+                    "- BLK-2: move after BLK-1",
+                    "- blocks.md: add section `Last` at the end")
+        self.expect(0, "merge", self.C, has=["merged (restructured blocks.md; moved BLK-3, BLK-1, BLK-2)"])
+        self.assertEqual(self.read("spec/blocks.md"), BLOCKS_RESTRUCTURED)
+        self.expect(0, "lint", has=["clean"])
+
+    def test_an_added_rule_and_a_modified_rule_move(self):
+        self.change("- blocks.md: add section `Hosts` after BLK-1",
+                    "- BLK-6: move to the start of section `Hosts`",
+                    "- BLK-1: move after BLK-6",
+                    before="## Added\n### BLK-6: A host can hide the list.\n\n"
+                           "## Modified\n### BLK-1: A member can block any other member.\n"
+                           "Blocking takes effect at once.\n\n")
+        self.expect(0, "stamp", self.C)
+        self.expect(0, "merge", self.C)
+        self.assertEqual(self.read("spec/blocks.md"), "# Blocks (BLK)\n\n## Visibility\n\n## Hosts\n\n"
+                         "### BLK-6: A host can hide the list.\n\n### BLK-1: A member can block any other member.\n"
+                         "Blocking takes effect at once.\n\n### BLK-2: A blocked member doesn't see the blocker's "
+                         "profile.\n\n### BLK-3: A block does not hide attendance.\nBoth members still see each "
+                         "other in an event's attendee list.\n")
+
+    def test_a_generated_block_stays_byte_for_byte(self):
+        def block(text):
+            return text[text.index("<!-- spec-generated"):text.index("<!-- /spec-generated -->")]
+        before = block(self.read("spec/events.md"))
+        self.change("- events.md: rename section `Schema` to `Data`",
+                    "- events.md: add section `Hosting` at the end",
+                    "- EVT-1: move to the end of section `Data`",
+                    "- EVT-2: move to the start of section `Hosting`")
+        self.expect(0, "merge", self.C)
+        text = self.read("spec/events.md")
+        self.assertEqual(block(text), before)
+        self.assertIn("## Data\n\n<!-- spec-generated", text)
+        self.assertIn("<!-- /spec-generated -->\n\n### EVT-1:", text)
+        self.assertTrue(text.endswith("## Hosting\n\n### EVT-2: An event has one host.\n"), text)
+        self.expect(0, "lint", has=["clean"])
+
+    def test_a_heading_in_code_or_a_generated_block_is_no_section(self):
+        self.edit("spec/events.md", "### Not a rule: a heading inside a code block\n",
+                  "### Not a rule: a heading inside a code block\n## Fenced\n")
+        self.edit("spec/events.md", "| column | type |\n", "## Generated\n| column | type |\n")
+        self.expect(0, "lint", has=["clean"])
+        for name in ("Fenced", "Generated"):
+            self.change("- events.md: rename section `%s` to `X`" % name)
+            self.refused("no section `%s` in spec/events.md" % name)
+            self.change("- events.md: add section `%s` at the end" % name)
+            self.expect(0, "merge", "--check", self.C)
+
+    def test_merge_without_restructure_lines_is_unchanged(self):
+        self.expect(0, "merge", "--date", "2026-12-07", C42, has=["merged (added BLK-4; modified BLK-3; removed BLK-2)"])
+        with open(os.path.join(EXPECTED, "blocks-after-42.md"), encoding="utf-8") as f:
+            self.assertEqual(self.read("spec/blocks.md"), f.read())
+
+    # refusals
+
+    def test_a_file_or_section_that_isnt_there(self):
+        self.change("- nope.md: add section `X` at the end")
+        self.refused("nope.md (Restructure): no spec file spec/nope.md")
+        self.change("- Blocks.md: add section `X` at the end")
+        self.refused("Blocks.md (Restructure): no spec file spec/Blocks.md")
+        self.change("- blocks.md: rename section `Nope` to `X`")
+        self.refused("blocks.md (Restructure): no section `Nope` in spec/blocks.md")
+        self.change("- BLK-1: move to the end of section `Later`", "- blocks.md: add section `Later` at the end")
+        self.refused("BLK-1 (Restructure): no section `Later` in spec/blocks.md")
+
+    def test_a_name_the_file_repeats(self):
+        self.edit("spec/blocks.md", "### BLK-3", "## visibility\n\n### BLK-3")
+        self.change("- blocks.md: rename section `Visibility` to `Members`")
+        self.refused("`Visibility` names 2 sections in spec/blocks.md; a change can't tell them apart")
+        self.change("- BLK-1: move to the end of section `visibility`")
+        self.refused("`visibility` names 2 sections in spec/blocks.md")
+
+    def test_a_name_the_file_already_has(self):
+        for name in ("Visibility", "VISIBILITY"):
+            self.change("- blocks.md: add section `%s` at the end" % name)
+            self.refused("blocks.md (Restructure): spec/blocks.md already has a section `%s`" % name)
+        self.edit("spec/blocks.md", "### BLK-3", "## Other\n\n### BLK-3")
+        self.change("- blocks.md: rename section `Other` to `visibility`")
+        self.refused("spec/blocks.md already has a section `visibility`")
+
+    def test_a_stale_title(self):
+        self.change("- blocks.md: retitle `Blocking (BLK)` to `Blocks and mutes (BLK)`")
+        self.refused("spec/blocks.md's title is `Blocks (BLK)`, not `Blocking (BLK)`")
+
+    def test_a_rule_that_isnt_there(self):
+        self.change("- BLK-77: move after BLK-1")
+        self.refused("BLK-77 (Restructure): BLK-77, which isn't a rule in spec")
+        self.change("- BLK-5: move after BLK-1")
+        self.refused("BLK-5 (Restructure): BLK-5, which was removed by changes/archive/2026-11-30-37-profile-privacy.md")
+        self.change("- HST-1: move after HST-2")
+        self.refused("HST-1 (Restructure): HST-1, which isn't a rule in spec")
+
+    def test_after_a_rule_this_change_removes_or_another_files(self):
+        removed = "## Removed\n### BLK-2\n<!-- spec-base: 060b345d -->\nReason: x\n\n"
+        self.change("- BLK-3: move after BLK-2", before=removed)
+        self.refused("BLK-3 (Restructure): after BLK-2, which this change removes")
+        self.change("- blocks.md: add section `X` after BLK-2", before=removed)
+        self.refused("blocks.md (Restructure): after BLK-2, which this change removes")
+        self.change("- blocks.md: add section `X` after EVT-1")
+        self.refused("blocks.md (Restructure): after EVT-1, which isn't a rule in spec/blocks.md")
+
+    def test_a_moved_spec_after_anchor(self):
+        added = "## Added\n### BLK-6: A host can hide the list.\n<!-- spec-after: BLK-1 -->\n\n"
+        self.change("- BLK-1: move after BLK-3", before=added)
+        self.refused("BLK-1 (Restructure): BLK-1 is BLK-6's spec-after; move BLK-6 too, or point its spec-after "
+                     "at a rule that stays")
+        self.change("- BLK-1: move after BLK-3", "- BLK-6: move after BLK-1", before=added)
+        self.expect(0, "merge", self.C)
+        self.assertTrue(self.read("spec/blocks.md").endswith("### BLK-1: A member can block another member.\n"
+                                                             "Blocking takes effect at once and needs no approval "
+                                                             "from the blocked member.\n\n"
+                                                             "### BLK-6: A host can hide the list.\n"))
+
+    def test_every_refusal_is_listed(self):
+        self.change("- nope.md: add section `X` at the end", "- blocks.md: rename section `Nope` to `X`",
+                    "- blocks.md: retitle `Blocking (BLK)` to `X (BLK)`", "- BLK-77: move after BLK-1",
+                    before="## Added\n### BLK-1: Taken.\n\n")
+        self.refused("BLK-1 (Added): BLK-1 is in use", "no spec file spec/nope.md", "no section `Nope`",
+                     "title is `Blocks (BLK)`", "BLK-77, which isn't a rule")
+
+    def test_a_change_that_changes_nothing_is_refused(self):
+        self.change("- BLK-2: move after BLK-1")
+        self.refused("the change leaves the spec as it is: there's nothing to merge")
+
+    def test_an_unchanged_modified_rule_is_refused(self):
+        self.change("- blocks.md: add section `X` at the end",
+                    before="## Modified\n### BLK-2: A blocked member doesn't see the blocker's profile.\n\n")
+        self.expect(0, "stamp", self.C)
+        self.refused("BLK-2 (Modified): the new text is the rule as it stands; take it out of the change")
+
+    def test_refusals_print_names_escaped(self):
+        self.change("- blocks.md: retitle `Blocking (BLK)` to `X (BLK)`")
+        self.edit("spec/blocks.md", "# Blocks (BLK)", "# Blocks\u202e (BLK)")
+        self.refused("title is `Blocks\\u202e (BLK)`")
+        self.assertNotIn("\u202e", self.out)
+
+    # diff
+
+    def test_diff_prints_rule_text_escaped(self):
+        self.edit(C42, "Neither member sees the mark.", "Neither member sees the mark.\x1b[2K")
+        self.expect(0, "diff", C42, has=["Neither member sees the mark.\\x1b[2K"])
+        self.assertNotIn("\x1b", self.out)
+        self.edit(C42, "Only the host sees the mark", "Only the host\x1b[2K sees the mark")
+        self.expect(0, "diff", C42, has=["+Both members still see each other in an event's attendee list. "
+                                         "Only the host\\x1b[2K sees the mark"])
+        self.assertNotIn("\x1b", self.out)
+
+    def test_diff_shows_each_restructured_outline(self):
+        self.expect(0, "merge", C42)
+        shutil.copy(os.path.join(EXPECTED, C43), self.path("changes/" + C43))
+        self.expect(0, "diff", "changes/" + C43, has=[
+            "--- spec/blocks.md outline now", "-# Blocks (BLK)", "+# Blocking (BLK)", "-## Visibility",
+            "+## Members", " ### BLK-3\n+## Hosts\n ### BLK-4"])
+
+    def test_diff_of_a_restructure_merge_would_refuse(self):
+        self.change("- blocks.md: rename section `Nope` to `X`")
+        self.expect(1, "diff", self.C, has=["??? changes/60-r.md: the merge would refuse it:", "no section `Nope`"])
+
+
 class Gate(Repo):
     def gate(self, rc, files, *args, has=()):
         self.write("../changed.txt", "\n".join(files) + "\n")
@@ -1003,15 +1311,89 @@ class Gate(Repo):
         self.expect(1, "gate", "--base", "main", has=[self.HAND, "differs from the merge base's spec"])
 
     def test_an_archived_change_that_changes_nothing(self):
-        self.write("changes/60-same.md", "# Same\n\nIssue: #60\n\n## Modified\n### BLK-1: A member can block another "
-                   "member.\n<!-- spec-base: 00000000 -->\nBlocking takes effect at once and needs no approval from the "
-                   "blocked member.\n")
         self.on_branch()
-        self.expect(0, "stamp", "changes/60-same.md")
-        self.expect(0, "merge", "changes/60-same.md")
+        self.write("changes/archive/2026-12-07-60-same.md",
+                   "# Same\n\nIssue: #60\n\n## Restructure\n- BLK-2: move after BLK-1\n")
         self.write("src/a.ts", "x\n")
         self.commit()
+        self.expect(1, "gate", "--base", "main", has=["2026-12-07-60-same.md: spec.py merge refuses it here:",
+                                                     "the change leaves the spec as it is"])
+        self.git("reset", "-q", "--hard", "main")
+        self.write("changes/61-there.md", "# There\n\nIssue: #61\n\n## Restructure\n"
+                   "- blocks.md: rename section `Visibility` to `Members`\n")
+        self.write("changes/62-back.md", "# Back\n\nIssue: #62\n\n## Restructure\n"
+                   "- blocks.md: rename section `Members` to `Visibility`\n")
+        self.expect(0, "merge", "--date", "2026-12-07", "changes/61-there.md")
+        self.expect(0, "merge", "--date", "2026-12-07", "changes/62-back.md")
+        self.commit()
         self.expect(1, "gate", "--base", "main", has=["the archived changes this PR adds change nothing in the spec"])
+
+    RESTRUCTURE = ("# R\n\nIssue: #%d\n\n## Restructure\n- blocks.md: retitle `Blocks (BLK)` to `Blocking (BLK)`\n"
+                   "- blocks.md: rename section `Visibility` to `Members`\n- blocks.md: add section `Hosts` at the end\n"
+                   "- BLK-3: move to the end of section `Hosts`\n")
+
+    def test_a_merged_restructure_passes_and_the_same_edit_by_hand_fails(self):
+        self.on_branch()
+        self.write("changes/60-r.md", self.RESTRUCTURE % 60)
+        self.expect(0, "merge", "changes/60-r.md")
+        merged = self.read("spec/blocks.md")
+        self.assertIn("## Hosts\n\n### BLK-3", merged)
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=["the spec is the merge base's with 1 archived changes merged in",
+                                                     "gate: pass, no behavior files changed"])
+        self.git("reset", "-q", "--hard", "main")
+        self.write("spec/blocks.md", merged)
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[self.HAND, "spec/blocks.md:1: differs from the merge base's spec"], lacks=["gate: pass"])
+
+    def test_a_restructure_with_a_hand_edit_beside_it_fails(self):
+        self.on_branch()
+        self.write("changes/60-r.md", self.RESTRUCTURE % 60)
+        self.expect(0, "merge", "changes/60-r.md")
+        self.edit("spec/blocks.md", "## Hosts\n", "## Hosts and guests\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[self.HAND, "differs from the merge base's spec"],
+                    lacks=["gate: pass"])
+
+    def test_restructures_merged_out_of_name_order_pass(self):
+        self.on_branch()
+        self.write("changes/51-r.md", "# R\n\nIssue: #51\n\n## Restructure\n- blocks.md: add section `Hosts` at the end\n")
+        self.write("changes/50-r.md", "# R\n\nIssue: #50\n\n## Restructure\n- BLK-1: move to the end of section `Hosts`\n")
+        self.expect(0, "merge", "--date", "2026-12-07", "changes/51-r.md")
+        self.expect(0, "merge", "--date", "2026-12-07", "changes/50-r.md")
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=[
+            "with 2 archived changes merged in (in the order changes/archive/2026-12-07-51-r.md, "
+            "changes/archive/2026-12-07-50-r.md)"])
+
+    def test_a_restructure_alone_doesnt_vouch_for_behavior(self):
+        self.on_branch()
+        self.write("src/a.ts", "x\n")
+        self.write("changes/60-r.md", self.RESTRUCTURE % 60)
+        self.expect(0, "merge", "changes/60-r.md")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[
+            "gate: fail, 1 behavior files changed and the changes it merged only restructure the spec", "  src/a.ts",
+            "label the PR no-spec-impact"], lacks=[self.HAND])
+        self.write("../body.txt", "No spec impact: reorganizes the spec only.\n")
+        self.expect(0, "gate", "--base", "main", "--labels", "no-spec-impact", "--pr-body", "../body.txt",
+                    has=["labeled no-spec-impact: reorganizes the spec only."])
+        self.expect(0, "merge", C42)
+        self.commit()
+        self.expect(0, "gate", "--base", "main", has=["with 2 archived changes merged in", "the spec changed with them"])
+
+    def test_an_unchanged_modified_rule_cant_pad_a_restructure(self):
+        self.on_branch()
+        self.write("src/a.ts", "x\n")
+        self.write("changes/60-r.md", self.RESTRUCTURE % 60)
+        self.expect(0, "merge", "--date", "2026-12-07", "changes/60-r.md")
+        arch = "changes/archive/2026-12-07-60-r.md"
+        self.write(arch, self.read(arch) + "\n## Modified\n### BLK-2: A blocked member doesn't see the blocker's "
+                   "profile.\n<!-- spec-base: 060b345d -->\n")
+        self.commit()
+        self.expect(1, "gate", "--base", "main", has=[
+            arch + ": spec.py merge refuses it here:",
+            "BLK-2 (Modified): the new text is the rule as it stands"], lacks=["gate: pass"])
 
     def tree_commit(self, path, text):
         """Commits a file at path with git's plumbing, so a case-insensitive disk can't fold its name."""
