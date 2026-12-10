@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Offline tests for roadmap.sh apply, plan, claim, set, facts and issues, against a stub gh (stub/gh). Each scenario checks its own
-# output, exit status, writes and end state; the run exits 1 if any scenario fails.
+# Offline tests for roadmap.sh apply, plan, claim, set, facts, issues, project and open against a stub gh
+# (stub/gh), and for kit-roadmap against a scratch Claude config. Each scenario checks its own output,
+# exit status, writes and end state; the run exits 1 if any scenario fails.
 #
 #   tests/roadmap/run.sh [--keep] [path/to/roadmap.sh]
 #
@@ -90,7 +91,7 @@ reset() {
  }}
 EOF
   clear_log
-  unset STUB_FAIL_AT STUB_ON_WRITE STUB_ITEM_ADDED STUB_PAGE_SIZE STUB_FAIL_READ STUB_FAIL_AFTER
+  unset STUB_FAIL_AT STUB_ON_WRITE STUB_ITEM_ADDED STUB_PAGE_SIZE STUB_FAIL_READ STUB_FAIL_AFTER STUB_NO_BROWSER ROADMAP_PROJECT
 }
 
 # board_state ISSUES FOREIGN BOARD [FIELDS]: a board for plan, from JSON values: this repo's
@@ -987,6 +988,7 @@ expect_rc 1
 [[ $(head -1 <<<"$OUT") == "Roadmap helper for the repo in the current directory."* ]] || problem "usage doesn't start with the header: $(head -1 <<<"$OUT")"
 grep -q '^  roadmap.sh claim N \[N…\]' <<<"$OUT" || problem "usage has no claim line"
 grep -q '^  roadmap.sh facts \[N…\]' <<<"$OUT" || problem "usage has no facts line"
+grep -q '^  roadmap.sh open \[--no-browser\]' <<<"$OUT" || problem "usage has no open line"
 [[ $(tail -1 <<<"$OUT") == "  roadmap.sh limit"* ]] || problem "usage doesn't end with the limit line: $(tail -1 <<<"$OUT")"
 
 scenario "38 claim stops on a refused card add, a refused re-read, or an issue closed after the read"
@@ -1924,6 +1926,170 @@ grep -qF 'bug,severity: breaks,skills' <<<"$OUT" || problem "the label isn't one
 rsx issues 12
 expect_rc 0
 expect_lines "$(grep '^\[' <<<"$OUT" | sed 's/ ·.*//')" <<<'[bug, severity: breaks, skills] milestone: backlog'
+
+scenario "74 project prints the Project's ids; open prints its URL and has gh open it (#237)"
+rsx project
+expect_rc 0
+expect_out <<'EOF'
+owner=o
+number=1
+id=PVT_1
+url=https://github.com/users/o/projects/1
+EOF
+rsx open
+expect_rc 0
+expect_out <<<'https://github.com/users/o/projects/1'
+expect_state '.browsed' '["https://github.com/users/o/projects/1"]'
+expect_writes </dev/null
+reset
+rsx open --no-browser
+expect_rc 0
+expect_out <<<'https://github.com/users/o/projects/1'
+expect_state '.browsed' 'null'
+# Without a browser, the URL is still printed, then gh's error, and the run fails.
+STUB_NO_BROWSER=1 rsx open
+expect_rc 1
+expect_out <<'EOF'
+https://github.com/users/o/projects/1
+roadmap.sh: gh project failed: exec: "xdg-open": executable file not found in $PATH
+EOF
+for a in --web extra '--no-browser extra'; do
+  rsx open $a
+  expect_rc 1
+  expect_out <<<'roadmap.sh: usage: roadmap.sh open [--no-browser]'
+done
+expect_state '.browsed' 'null'
+ROADMAP_PROJECT=other/7 rsx open --no-browser
+expect_rc 0
+expect_out <<<'https://github.com/users/other/projects/7'
+
+# kit-roadmap, beside roadmap.sh, against a scratch Claude config: each install's roadmap.sh says
+# which it is, the bash it runs under, and each argument it got.
+KR=$(dirname "$RS")/kit-roadmap
+K=$WD/kr
+kr_setup() {
+  rm -rf "$K"; mkdir -p "$K/cfg/plugins/cache/jbrecht/kit" "$K/home/.claude/plugins/cache"
+  local d
+  for d in A B C clone; do
+    if [[ $d == clone ]]; then d=$K/clone; else d=$K/cfg/plugins/cache/jbrecht/kit/$d; fi
+    mkdir -p "$d/skills/roadmap/scripts"
+    printf '%s\n' "echo \"ran ${d##*/} \$BASH\"" 'for a in "$@"; do echo "[$a]"; done' >"$d/skills/roadmap/scripts/roadmap.sh"
+  done
+  # Another plugin's install, in the cache but not kit's.
+  mkdir -p "$K/cfg/plugins/cache/other/x/skills/roadmap/scripts"
+  echo 'echo "ran other"' >"$K/cfg/plugins/cache/other/x/skills/roadmap/scripts/roadmap.sh"
+  # An install inside the cache whose skills are a link out of it.
+  mkdir -p "$K/cfg/plugins/cache/jbrecht/kit/L"; ln -s "$K/clone/skills" "$K/cfg/plugins/cache/jbrecht/kit/L/skills"
+  git init -q "$K/repo"; git -C "$K/repo" -c user.name=t -c user.email=t commit -q --allow-empty -m x
+  git -C "$K/repo" worktree add -q -b wt "$K/wt"
+  git init -q "$K/other"; mkdir "$K/plain"
+}
+# kr_installed ENTRY…: installed_plugins.json with these kit entries, each "scope|projectPath|installPath"
+# (an installPath of one letter is that cache directory).
+kr_installed() {
+  local e json="" scope proj inst
+  for e in "$@"; do
+    IFS='|' read -r scope proj inst <<<"$e"
+    [[ ${#inst} -eq 1 ]] && inst=$K/cfg/plugins/cache/jbrecht/kit/$inst
+    json+=${json:+,}$(jq -nc --arg s "$scope" --arg p "$proj" --arg i "$inst" '{scope: $s, installPath: $i} + (if $p == "" then {} else {projectPath: $p} end)')
+  done
+  printf '{"version":2,"plugins":{"other@x":[{"scope":"project","projectPath":"%s","installPath":"%s"}],"kit@jbrecht":[%s]}}\n' \
+    "$K/repo" "$K/clone" "$json" >"$K/cfg/plugins/installed_plugins.json"
+}
+# krx DIR ARGS…: run kit-roadmap in DIR with the scratch config; OUT and RC as rsx sets them.
+krx() { local d=$1; shift; OUT=$(cd "$d" && CLAUDE_CONFIG_DIR=$K/cfg "$BASH" "$KR" "$@" 2>&1); RC=$?; }
+
+scenario "75 kit-roadmap runs the roadmap.sh of the release this checkout's sessions run (#237)"
+kr_setup
+kr_installed "project|$K/other|C" "project|$K/repo|A" "user||B"
+krx "$K/repo" open 'two words' ''
+expect_rc 0
+expect_out <<EOF
+ran A $BASH
+[open]
+[two words]
+[]
+EOF
+# From a subdirectory, through a link to the checkout: the same install.
+mkdir "$K/repo/sub"; ln -s "$K/repo" "$K/link"
+krx "$K/link/sub" plan
+expect_rc 0
+expect_out <<EOF
+ran A $BASH
+[plan]
+EOF
+# A worktree without an entry of its own runs its main checkout's; one with an entry runs its own,
+# wherever the entries come in the file.
+krx "$K/wt" plan
+expect_out <<EOF
+ran A $BASH
+[plan]
+EOF
+kr_installed "project|$K/repo|A" "local|$K/wt|B"
+krx "$K/wt" plan
+expect_out <<EOF
+ran B $BASH
+[plan]
+EOF
+# Two entries for the checkout itself: the last, as /kit:setup takes it.
+kr_installed "project|$K/repo|A" "local|$K/repo|B"
+krx "$K/repo" plan
+expect_out <<EOF
+ran B $BASH
+[plan]
+EOF
+# A repo with no entry of its own runs a user-scope install; with none, it's refused.
+kr_installed "project|$K/repo|A" "user||C"
+krx "$K/other" plan
+expect_out <<EOF
+ran C $BASH
+[plan]
+EOF
+kr_installed "project|$K/repo|A"
+krx "$K/other" plan
+expect_rc 1
+expect_out <<<"kit-roadmap: no kit install for $(cd -P "$K/other" && pwd -P) in $K/cfg/plugins/installed_plugins.json: install kit in this repo (README › Using kit in a repo)"
+# Without CLAUDE_CONFIG_DIR, the config is ~/.claude.
+OUT=$(cd "$K/repo" && unset CLAUDE_CONFIG_DIR && HOME=$K/home "$BASH" "$KR" plan 2>&1); RC=$?
+expect_rc 1
+expect_out <<<"kit-roadmap: can't read $K/home/.claude/plugins/installed_plugins.json: is Claude Code installed, with kit installed in this repo?"
+
+scenario "76 kit-roadmap runs nothing but kit's copy in the plugin cache, and says why (#237)"
+kr_setup
+for inst in "$K/clone" "L" "$K/cfg/plugins/cache/../../../clone" "$K/cfg/plugins/cache/other/x"; do
+  kr_installed "project|$K/repo|$inst"
+  [[ ${#inst} -eq 1 ]] && inst=$K/cfg/plugins/cache/jbrecht/kit/$inst
+  krx "$K/repo" plan
+  expect_rc 1
+  expect_out <<<"kit-roadmap: kit's install for this repo isn't under $K/cfg/plugins/cache/jbrecht/kit, so it isn't a release: $inst"
+done
+kr_installed "project|$K/repo|$K/cfg/plugins/cache/jbrecht/kit/gone"
+krx "$K/repo" plan
+expect_rc 1
+expect_out <<<"kit-roadmap: kit's install for this repo isn't on disk: $K/cfg/plugins/cache/jbrecht/kit/gone (README › If an upgrade doesn't land)"
+rm "$K/cfg/plugins/cache/jbrecht/kit/A/skills/roadmap/scripts/roadmap.sh"
+kr_installed "project|$K/repo|A"
+krx "$K/repo" plan
+expect_rc 1
+expect_out <<<"kit-roadmap: no roadmap.sh in kit's install for this repo: $K/cfg/plugins/cache/jbrecht/kit/A"
+# An entry with a control character in it is skipped whole, so its text can't pass for another entry.
+kr_setup
+jq -n --arg r "$K/repo" --arg c "$K/cfg/plugins/cache/jbrecht/kit" '{plugins: {"kit@jbrecht": [
+  {scope: "project", projectPath: $r, installPath: ($c + "/A")},
+  {scope: "project", projectPath: "/nowhere", installPath: ("/nowhere\nproject\u001f" + $r + "\u001f" + $c + "/C")}]}}' >"$K/cfg/plugins/installed_plugins.json"
+krx "$K/repo" plan
+expect_rc 0
+expect_out <<EOF
+ran A $BASH
+[plan]
+EOF
+echo '{"plugins": {' >"$K/cfg/plugins/installed_plugins.json"
+krx "$K/repo" plan
+expect_rc 1
+expect_out <<<"kit-roadmap: can't parse $K/cfg/plugins/installed_plugins.json"
+krx "$K/plain" plan
+expect_rc 1
+expect_out <<<"kit-roadmap: not in a git checkout: run it from inside a repo that uses kit"
 
 finish
 echo

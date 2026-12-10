@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Runs roadmap.sh from the kit release this repo's Claude Code sessions run, for callers outside a
+# session: a VS Code task, a shell alias, an editor extension. Copy it once to a directory on your
+# PATH (README › Running roadmap.sh outside a session); then, from inside a repo that uses kit:
+#
+#   kit-roadmap open                    # any roadmap.sh command, e.g. open, plan, project
+#
+# It finds the repo's install in Claude Code's installed_plugins.json the way /kit:setup does, by the
+# project- or local-scope entry for this checkout, else for the main checkout of this worktree; failing
+# both, it takes a user-scope entry, which /kit:setup doesn't count. It runs only kit's copy in the
+# plugin cache, never a clone, a working copy or another plugin's files.
+set -euo pipefail
+
+die() { echo "kit-roadmap: $*" >&2; exit 1; }
+command -v jq >/dev/null || die "jq is not installed"
+command -v git >/dev/null || die "git is not installed"
+
+# The directory's physical path, or nothing if it doesn't exist.
+real() { (cd -P -- "$1" 2>/dev/null && pwd -P) || true; }
+
+top=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git checkout: run it from inside a repo that uses kit"
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
+if [[ ${common##*/} == .git ]]; then main=${common%/.git}; else main=$top; fi
+top=$(real "$top"); main=$(real "$main")
+
+cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+installed=$cfg/plugins/installed_plugins.json
+[[ -r $installed ]] || die "can't read $installed: is Claude Code installed, with kit installed in this repo?"
+# One line per entry, its fields split by US (0x1f), which unlike a tab doesn't merge an empty field
+# (a user-scope entry's projectPath) into its neighbours. An entry with a control character is skipped.
+entries=$(jq -r '.plugins["kit@jbrecht"] // [] | .[] | select(type == "object")
+                 | [(.scope, .projectPath, .installPath) | . // "" | tostring]
+                 | select(all(.[]; test("\\p{Cc}") | not)) | join("\u001f")' \
+          "$installed" 2>/dev/null) || die "can't parse $installed"
+
+# Exact checkout first (the last such entry, as /kit:setup takes it), then the main checkout, then a
+# user-scope install.
+exact="" fallback="" user=""
+while IFS=$'\x1f' read -r scope project path; do
+  case $scope in
+    project|local)
+      [[ -n $project ]] || continue
+      project=$(real "$project")
+      if [[ -n $project && $project == "$top" ]]; then exact=$path
+      elif [[ -n $project && $project == "$main" ]]; then fallback=${fallback:-$path}; fi
+      ;;
+    user) user=${user:-$path} ;;
+  esac
+done <<<"$entries"
+inst=${exact:-${fallback:-$user}}
+[[ -n $inst ]] || die "no kit install for $top in $installed: install kit in this repo (README › Using kit in a repo)"
+
+cache=$(real "$cfg/plugins/cache/jbrecht/kit")
+scripts=$(real "$inst/skills/roadmap/scripts")
+[[ -n $scripts ]] || die "kit's install for this repo isn't on disk: $inst (README › If an upgrade doesn't land)"
+[[ -n $cache && $scripts == "$cache"/* ]] || die "kit's install for this repo isn't under $cfg/plugins/cache/jbrecht/kit, so it isn't a release: $inst"
+[[ -f $scripts/roadmap.sh ]] || die "no roadmap.sh in kit's install for this repo: $inst"
+
+exec "${BASH:-bash}" "$scripts/roadmap.sh" "$@"

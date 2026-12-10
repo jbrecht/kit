@@ -3,6 +3,8 @@
 # repo (or $ROADMAP_PROJECT="owner/number") and resolves field and option ids at run time.
 #
 #   roadmap.sh project                  # owner, number, id and URL of the repo's Project
+#   roadmap.sh open [--no-browser]      # print the Project's URL and open it in the browser (gh picks it);
+#                                       #   --no-browser only prints the URL
 #   roadmap.sh plan [OWNER/REPO…]       # open issues from every repo on the board, grouped by priority, in card
 #                                       #   order within each group: priority, status, milestone, idle days,
 #                                       #   sub-issues, blockers, PRs, branches;
@@ -129,6 +131,13 @@ case "$cmd" in
   project)
     resolve_project
     printf 'owner=%s\nnumber=%s\nid=%s\nurl=%s\n' "$P_OWNER" "$P_NUMBER" "$P_ID" "$P_URL"
+    ;;
+
+  open)
+    [[ $# -eq 0 || ( $# -eq 1 && $1 == --no-browser ) ]] || die "usage: roadmap.sh open [--no-browser]"
+    resolve_project
+    echo "$P_URL"
+    [[ $# -eq 1 ]] || g project view "$P_NUMBER" --owner "$P_OWNER" --web
     ;;
 
   plan)

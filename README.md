@@ -38,6 +38,25 @@ Don't add a `ref` to the `jbrecht` entry in any checkout's settings, not even on
 
 To see which kit a session runs, load any kit skill: it prints its base directory, `~/.claude/plugins/cache/jbrecht/kit/<sha>-<suffix>/…`. `git ls-remote --tags https://github.com/jbrecht/kit | grep <sha>` names the tag; the matching line ends in `^{}`.
 
+### Running roadmap.sh outside a session
+
+`kit-roadmap` runs `roadmap.sh` from the release the current repo's sessions run, so a VS Code task, a shell alias or an editor extension can use it without naming a cache directory, whose name changes with every release. Copy it once, from a release, to a directory on your PATH. Run this from the top of the main checkout (not a worktree) of a repo that has kit installed for the project or just for you, once that repo runs a release that has `kit-roadmap`:
+```bash
+inst=$(jq -r --arg p "$PWD" '[.plugins["kit@jbrecht"][]? | select(.projectPath == $p)] | last | .installPath // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json")
+if [ -f "$inst/skills/roadmap/scripts/kit-roadmap" ]; then mkdir -p ~/.local/bin && cp "$inst/skills/roadmap/scripts/kit-roadmap" ~/.local/bin/; else echo "no kit install for this checkout has kit-roadmap"; fi
+```
+Not from the marketplace clone (`~/.claude/plugins/marketplaces/jbrecht`), which follows `main`, not the release. macOS doesn't put `~/.local/bin` on your PATH: if `kit-roadmap` says `command not found`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zprofile`.
+Then, from inside a repo that uses kit, `kit-roadmap open` opens the repo's Roadmap Project in your browser, and `kit-roadmap open --no-browser` prints only its URL. Any other `roadmap.sh` command works too.
+
+It finds the repo's kit in `~/.claude/plugins/installed_plugins.json` (or under `$CLAUDE_CONFIG_DIR`): this checkout's entry, else its main checkout's for a worktree, else a user-scope install. It runs only kit's copy in the plugin cache, never a clone, a working copy or another plugin's files, and says what to do when it finds none. The copy holds only that lookup, so it rarely needs updating; the `roadmap.sh` it runs updates with kit. An entry can lag the release a session runs ([If an upgrade doesn't land](#if-an-upgrade-doesnt-land)).
+
+A VS Code task that opens the Project, for your user `tasks.json` (bind it to a key with `workbench.action.tasks.runTask` and the task's label):
+```json
+{ "label": "Open roadmap", "type": "shell", "command": "kit-roadmap open",
+  "options": { "cwd": "${workspaceFolder}" }, "presentation": { "reveal": "silent" }, "problemMatcher": [] }
+```
+A VS Code opened from the Dock reads your login shell's PATH, so `~/.zprofile` covers it; if the task still says `command not found`, give the full path.
+
 ## Upgrading kit
 
 You don't edit anything to upgrade. Once kit's catalog names a new release, `autoUpdate` installs it when a session launches, or in that session's background check, up to about 10 minutes after its first message. A session that's already open keeps the kit it started with, so the next session runs the new release; to switch sooner, restart or run `/reload-plugins`.
