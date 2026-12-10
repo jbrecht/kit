@@ -42,7 +42,7 @@ To see which kit a session runs, load any kit skill: it prints its base director
 
 You don't edit anything to upgrade. Once kit's catalog names a new release, `autoUpdate` installs it when a session launches, or in that session's background check, up to about 10 minutes after its first message. A session that's already open keeps the kit it started with, so the next session runs the new release; to switch sooner, restart or run `/reload-plugins`.
 
-Then run `/kit:setup` in each repo that uses kit: a release can change what the spec flow expects of the workflow or CODEOWNERS, and the check says what no longer matches. It writes nothing.
+Then run `/kit:setup` in each repo that uses kit: a release can change what the spec flow expects of the workflow or CODEOWNERS, and the check says what no longer matches. It writes nothing unless you approve the fixes it proposes.
 
 After a major release, make the extension changes its changelog entry names, in a PR merged straight away, and merge `main` into your open worktrees. A worktree still on the old extensions would otherwise run them with the new core.
 

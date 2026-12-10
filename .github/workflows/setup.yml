@@ -7,6 +7,7 @@ on:
       - plugins/kit/scripts/setup-check.py
       - plugins/kit/scripts/spec-flow.md
       - plugins/kit/scripts/spec-flow-check.md
+      - plugins/kit/scripts/rulesets/**
       - plugins/kit/scripts/spec.py
       - plugins/kit/skills/setup/**
       - plugins/kit/skills/roadmap/references/setup*.md

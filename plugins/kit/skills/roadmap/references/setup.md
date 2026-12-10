@@ -5,13 +5,18 @@ the standard fields and views, its open issues on the board, and a Roadmap secti
 `CLAUDE.md`. Everything here is visible to the owner and changes their GitHub account, so
 confirm the plan with them before step 3, and report what you created at the end.
 
+`/kit:setup` checks each step below and, once the owner approves, does them in this order, a
+stage at a time: run it to set a repo up, and again to check one. What follows is what it
+follows.
+
 ## 1. Preconditions
 
 - `gh auth status` shows the `project` scope. If not, ask the owner to run
   `gh auth refresh -s project` (it opens a browser, so they have to do it themselves).
 - The repo is on GitHub: `gh repo view --json nameWithOwner,owner`.
 - `roadmap.sh project` finds no Project yet. If one exists, this is an adoption, not a
-  setup: compare it with the standard below and propose only the missing pieces.
+  setup: compare it with the standard below and propose only the missing pieces, which is
+  what `kit:setup`'s check does.
 
 ## 2. Interview the owner
 
