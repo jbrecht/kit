@@ -30,6 +30,8 @@
 # gh issue list --json comments returns at most 100 of an issue's comments, as gh does.
 # S["requests"] counts the requests made to GitHub: one per gh call, one per page of --paginate.
 #   S["default_branch"]: {"name": "main"} (the default), or null for an empty repo
+#   STUB_NO_BROWSER=1     gh project view --web can't open a browser; otherwise the URL it opens is
+#                         appended to S["browsed"] (opening one isn't a write)
 import json, os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True   # no __pycache__ in the checkout
@@ -245,10 +247,20 @@ def facts_query():
 
 if args[:2] == ["repo", "view"]:
     if "projectsV2" in args:
-        emit({"projectsV2": {"Nodes": [{"closed": False, "title": "R Roadmap", "id": PID, "url": "u", "number": 1,
+        emit({"projectsV2": {"Nodes": [{"closed": False, "title": "R Roadmap", "id": PID, "url": "https://github.com/users/o/projects/1", "number": 1,
                                          "resourcePath": "/users/o/projects/1"}]}})
     else:
         emit({"nameWithOwner": args[2] if len(args) > 2 and not args[2].startswith("-") else REPO})
+elif args[:2] == ["project", "view"]:
+    url = f"https://github.com/users/{opt('--owner')}/projects/{args[2]}"
+    if "--web" in args:
+        if os.environ.get("STUB_NO_BROWSER"):
+            sys.stderr.write("exec: \"xdg-open\": executable file not found in $PATH\n"); sys.exit(1)
+        S.setdefault("browsed", []).append(url); save()
+    elif opt("--format") == "json":
+        emit({"id": PID, "number": int(args[2]), "url": url})
+    else:
+        sys.stderr.write(f"stub: unhandled {args}\n"); sys.exit(2)
 elif args[:2] == ["project", "field-list"]:
     fl = [{"name": "Title", "id": "F_T", "type": "ProjectV2Field"}, {"name": "Milestone", "id": "F_M", "type": "ProjectV2Field"}]
     for f, os_ in project_fields().items():

@@ -67,6 +67,7 @@ roadmap.sh plan          # open issues grouped by Priority (in the field's optio
                          # idle, comments, sub-issues, open blockers, PRs (an outsider's marked unverified)
                          # and branches; then issues not on the board
 roadmap.sh milestones    # goals in order, with open/closed counts
+roadmap.sh open          # open the repo's Project in the browser (--no-browser: print its URL)
 roadmap.sh issues [N…]   # every open issue with its body, or only the ones named
 roadmap.sh facts [N…]    # each open issue's grooming facts, in plan's order, then issues not on the
                          # board: Decision lines (marked unverified unless the author is the owner,
