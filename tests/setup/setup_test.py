@@ -1881,6 +1881,15 @@ class Units(unittest.TestCase):
                       "the repo's merge method, in their own terminal",
                       "Give the stage's PR by number once it's open; the commit is theirs to fill in. Never run it yourself."):
             self.assertIn(words, skill)
+        # GitHub writes go one per message, never as parallel tool calls, here and in setup.md.
+        self.assertIn("each write goes in a Bash call of its own, sent in a message of its own once the previous "
+                      "call has returned, never as parallel tool calls in one message", skill)
+        self.assertIn("from `setup.md`'s commands and `roadmap.sh` to the tracking issue and the rulesets", skill)
+        roadmap_setup = " ".join(read(os.path.join(KIT, "plugins/kit/skills/roadmap/references/setup.md")).split())
+        self.assertIn("in a Bash call of its own, sent in a message of its own once the previous call has returned "
+                      "and at least a second after it, never as parallel tool calls in one message", roadmap_setup)
+        self.assertIn("A `roadmap.sh` call that names several issues paces its own writes and counts as one",
+                      roadmap_setup)
         self.assertNotIn("Until `spec-flow.md`'s CODEOWNERS list names", skill)
         # Branch history's condition quotes the script's own words for an opt-out waiting only on protection.
         waiting = "no Spec workflow on the default branch: honored once"
