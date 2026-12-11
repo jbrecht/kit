@@ -20,7 +20,7 @@ Beside the three layers:
 
 | Step | Who | What happens |
 |---|---|---|
-| Slice | `/kit:spec-slice <section>` | Proposes issues for one section of the target, each with its change file's text, and the section's deletion; stops for approval. Then files the issues, writes their change files and deletes the section, on a branch. That PR changes no behavior and says `Part of #…`. |
+| Slice | `/kit:spec-slice <section>` | Proposes issues for one section of the target, each with its change file's text, and the section's deletion; stops for approval. Then files the issues, writes their change files and deletes the section, on a branch. That PR changes no behavior and says `Part of #…`. It merges before Plan and build starts on any of its issues, so `/kit:do-issue` finds each issue's change on the base. |
 | Write a change | `/kit:spec-change <N>` | Writes or revises one issue's change file, with IDs no other change holds, and stamps it. Also for an issue that didn't come from a slice, and for a change whose scope shifts during the work, before code relies on the new version. |
 | Plan and build | `/kit:do-issue <N>` | `kit:product-manager` plans from the current spec, and a plan that contradicts a rule stops and asks. A behavior change gets its change (`kit:spec-change`) before any code, or the person decides it has no spec impact. The code is built from the current spec plus the issue's own change, never from the target, notes or decision records, and tests cite the rule IDs they cover. |
 | Merge | `kit:spec-merge`, in `kit:do-issue`'s main thread once the code is written, before review | Merges the change into the spec and archives it, fixing what the merge refuses in the change, never in the spec by hand. The reviewers then read the merged spec. |
