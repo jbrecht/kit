@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Offline tests for roadmap.sh apply, plan, claim, set, facts, issues, project and open against a stub gh
 # (stub/gh), and for kit-roadmap against a scratch Claude config. Each scenario checks its own output,
-# exit status, writes and end state; the run exits 1 if any scenario fails.
+# exit status, writes and end state; the run exits 1 if any scenario fails. One scenario reads skill
+# text instead: kit:roadmap's rate-limit rule, and that the skills that file through it load it.
 #
 #   tests/roadmap/run.sh [--keep] [path/to/roadmap.sh]
 #
@@ -2090,6 +2091,23 @@ expect_out <<<"kit-roadmap: can't parse $K/cfg/plugins/installed_plugins.json"
 krx "$K/plain" plan
 expect_rc 1
 expect_out <<<"kit-roadmap: not in a git checkout: run it from inside a repo that uses kit"
+
+scenario "77 the rate-limit rule says parallel tool calls are writes in parallel, for every skill that files (#246)"
+skills=$here/../../plugins/kit/skills
+# A skill's text with its line breaks and indents folded to single spaces, as the reader takes it.
+flat() { tr -s ' \n' '  ' <"$skills/$1/SKILL.md"; }
+rule=$(flat roadmap | sed -n 's/.*## GitHub rate limits (a hard rule)//p' | sed 's/ ## .*//')
+[[ -n $rule ]] || problem "kit:roadmap has no \"GitHub rate limits (a hard rule)\" section"
+for want in \
+  "Each GitHub write goes in a Bash call of its own, sent in a message of its own once the previous call has returned, never as parallel tool calls in one message" \
+  'A `roadmap.sh` call that names several issues (`set`, `claim`, `apply`) paces its own writes and counts as one.'; do
+  grep -qF -- "$want" <<<"$rule" || problem "the rate-limit rule doesn't say: $want"
+done
+# The skills that file or label issues a second apart take the rule from kit:roadmap, which they load.
+# This finds the load anywhere in the file; it doesn't check that it comes before every write.
+for s in bug-bash bug-hunt spec-audit spec-slice; do
+  flat "$s" | grep -qF 'Load `kit:roadmap`' || problem "$s doesn't load kit:roadmap, so its rate-limit rule doesn't reach it"
+done
 
 finish
 echo
