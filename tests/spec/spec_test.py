@@ -508,6 +508,27 @@ class Skills(unittest.TestCase):
         for name in SPEC_SKILLS:
             self.assertIn("| `/kit:%s` |" % name, roster, name)
 
+    def test_slice_and_change_never_take_rules_from_background(self):
+        """A decision record the repo hasn't listed under `Background only:` is still
+        background: it never supplies a rule, wins a disagreement by default, or becomes a rule's reason."""
+        text = self.read("spec-slice")
+        self.assertIn("**Where a slice's rules come from.** The target section and what the rest of the target "
+                      "says that it depends on, the current spec it must not contradict, and the person's answers, "
+                      "and nothing else.", text)
+        self.assertIn("whether or not the `## Spec` heading's `Background only:` line lists them", text)
+        self.assertIn("they never supply, change or drop a rule", text)
+        self.assertIn("When background disagrees with the target, draft the rule from the target and ask: "
+                      "name both sides", text)
+        self.assertIn("without recommending the background's", text)
+        self.assertIn("Left unanswered, the target's rule stands.", text)
+        self.assertIn("Neither an issue's body nor its change file cites background as the reason for a rule", text)
+        self.assertIn("`Decision (<Owner>, YYYY-MM-DD): …` line", text)
+        text = self.read("spec-change")
+        self.assertIn("plus, when `kit:spec-slice` writes the change, the target section it's slicing and what "
+                      "the rest of the target says that it depends on.", text)
+        self.assertIn("whether or not `Background only:` lists them: they never supply a rule, and the summary "
+                      "and `Reason:` lines never cite them as a rule's reason", text)
+
 
 AGENTS = os.path.join(os.path.dirname(SKILLS), "agents")
 SPEC_AGENTS = ("product-manager", "release-engineer", "code-reviewer", "qa-engineer")

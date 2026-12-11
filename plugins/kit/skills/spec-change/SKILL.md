@@ -24,7 +24,7 @@ Run `git rev-parse --show-toplevel`; `<top>` below is the path it prints. Read `
 
 The heading's lines:
 - `Config:` the config's path from `<top>`, when it isn't `.spec.json`.
-- `Target:` the target spec, a file or folder. Never a source of behavior for a change, which is written against the current spec.
+- `Target:` the target spec, a file or folder. Never a source of behavior for a change, which is written against the current spec, except, when `kit:spec-slice` writes one, the section it's slicing and what the rest of the target says that it depends on.
 - `Background only:` decision records, notes and anything else that explains why. Never a source of behavior.
 - `Guideline:` the rule the repo cites for all of this, such as `G19` in its architecture doc.
 
@@ -40,6 +40,8 @@ Read the config, `<top>/.spec.json` or the `Config:` path, for the folders: `spe
 - When revising, the issue's existing change, `<changes>/<N>-<slug>.md`.
 
 If the issue asks for behavior the current spec contradicts, and the issue doesn't say it means to change that rule, stop and ask the person, naming the rule and the Guideline: either the change modifies the rule, or the issue is wrong. Never write a change that quietly overrides a rule.
+
+A change's rules come from the issue, the current spec and the person's answers, plus, when `kit:spec-slice` writes the change, the target section it's slicing and what the rest of the target says that it depends on. Decision records, notes and anything else outside those are background, whether or not `Background only:` lists them: they never supply a rule, and the summary and `Reason:` lines never cite them as a rule's reason, though a `Reason:` line may point to the decision record that keeps a longer reason.
 
 A point the issue leaves undecided isn't written as a rule. Ask the person. If it stays open, the change adds an `OQ` rule to the open-questions file (the file's prefix is `OQ`), and nothing else in the change says the point is undecided.
 
