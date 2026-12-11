@@ -592,6 +592,19 @@ class Agents(unittest.TestCase):
         self.assertIn("`git diff --no-renames --ignore-cr-at-eol <merge-base> <head> -- '<spec>'`", text)
         self.assertIn("No spec impact: <reason>", text)
 
+    def test_the_gate_flags_citations_ci_does_not_check(self):
+        text = self.read("agent", "release-engineer")
+        self.assertIn("**Citations CI doesn't check.** When the base keeps a spec (above), whatever the checks "
+                      "above found, behavior change or not, look in the test files the branch adds or changes", text)
+        self.assertIn("or an archived change's rule IDs carry", text)
+        self.assertIn("First, citing tests or not: a workflow with a `refs` line and a config with no `cite` globs is a NO-GO", text)
+        self.assertIn("isn't a NO-GO: put it first under **Follow-ups**", text)
+        self.assertIn("› *Order*, item 9", text)
+        self.assertIn("tests citing rules that CI doesn't check", text)
+        with open(os.path.join(os.path.dirname(SKILLS), "scripts", "spec-flow.md"), encoding="utf-8") as f:
+            flow = f.read()
+        self.assertIn("release-engineer lists the fix as a follow-up at the gate of any PR", flow)
+
     def test_land_lints_with_one_checked_command(self):
         text = self.read("skill", "land")
         calls = [l.strip() for l in text.splitlines() if l.lstrip().startswith("python3") and "spec.py" in l]
