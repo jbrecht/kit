@@ -11,6 +11,10 @@ scripts/spec-flow-check.md and skills/setup/SKILL.md.
 
 --fast reads only files (no GitHub, no network) and prints only what isn't done.
 
+Without --fast, when rig's ~/.claude/rig/machine-state.py is installed, it also runs that script's
+read-only `ready` check on the repo and prints each item that isn't ok on a `machine` line, with
+its fix. Those lines are about this machine, not the repo: they change no status or exit code.
+
 Exit status: 0 nothing missing, drifted or unchecked; 1 something is; 2 a usage error or a
 repo it can't read. Run it with python3 -I -B. It needs Python 3.9 or later and nothing outside
 the standard library.
@@ -37,6 +41,8 @@ CODEOWNERS_AT = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 WORKFLOW = ".github/workflows/spec.yml"
 SWITCH = ".claude/kit/skills/do-issue.md"
 SEVERITIES = ("severity: breaks", "severity: wrong", "severity: minor")
+MACHINE = os.path.join(".claude", "rig", "machine-state.py")   # under HOME: rig's machine check, when installed
+MACHINE_TIMEOUT = 60
 
 # Every check: its ID, its group, and whether --fast runs it (file-only).
 CHECKS = [
@@ -1873,7 +1879,65 @@ class Check:
         self.check_roadmap()
         self.check_spec()
         self.apply_optouts()
+        self.check_machine()
         return self.report()
+
+    def check_machine(self):
+        """rig's `machine-state.py ready`, when it's installed: this Mac's side (gh's login and scopes, git's
+        credential helper, folder trust, rig's checkout and ports.md row). Not a check of the repo, so its items
+        change no status, count or exit code. It calls gh and git ls-remote, so --fast never runs it."""
+        self.machine = None
+        home = os.environ.get("HOME") or ""
+        path = os.path.join(home, MACHINE) if os.path.isabs(home) else ""
+        if self.fast or not path or not os.path.isfile(path):
+            return
+        if self.gh.stopped and self.gh.stopped.startswith("GitHub refused"):
+            self.machine = ["machine unchecked not run: GitHub refused a call earlier, so no further calls"]
+            return
+        try:
+            r = subprocess.run([sys.executable, "-I", "-B", path, "ready", self.top, "--json"], cwd="/",
+                               env=ENV, stdin=subprocess.DEVNULL, capture_output=True, timeout=MACHINE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self.machine = ["machine unchecked rig's machine-state.py ready failed: timed out after %ds"
+                            % MACHINE_TIMEOUT]
+            return
+        except OSError as e:
+            self.machine = ["machine unchecked rig's machine-state.py ready failed: can't run it: " + clean(e, 100)]
+            return
+        err = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        data, why = None, None
+        try:
+            data = json.loads(r.stdout.decode("utf-8"))
+        except (ValueError, RecursionError):
+            why = "its output isn't JSON"
+        if not why:
+            res = data.get("ready") if isinstance(data, dict) else None
+            items = res.get("items") if isinstance(res, dict) else None
+            if not isinstance(data, dict) or data.get("schema") != 1 or data.get("exit") != r.returncode or \
+                    r.returncode not in (0, 1, 2):
+                why = "its output isn't schema 1, or its exit code differs from its own"
+            elif res is None and r.returncode == 2:
+                why = "it says the repo isn't a git checkout"
+            elif not isinstance(items, list) or not all(
+                    isinstance(i, dict) and isinstance(i.get("item"), str) and re.fullmatch(r"[a-z][a-z_]{0,39}", i["item"])
+                    and i.get("status") in ("ok", "missing", "unknown", "none") and isinstance(i.get("detail"), str)
+                    and (i.get("fix") is None or isinstance(i.get("fix"), str)) for i in items):
+                why = "its items aren't in the expected form"
+        if why:
+            why = "exit %d, %s" % (r.returncode, why) + (": " + json.dumps(clean(err[-1], 100), ensure_ascii=False)
+                                                         if err else "")
+            self.machine = ["machine unchecked rig's machine-state.py ready failed: " + clean(why, 200)]
+            return
+        bad = [i for i in items if i["status"] != "ok"]
+        none = sum(i["status"] == "none" for i in items)
+        self.machine = ["machine: rig's machine-state.py ready, %d ok, %d none (counts as ready), %d not ready"
+                        % (len(items) - len(bad), none, len(bad) - none)]
+        for i in bad:
+            # JSON-quoted, so a " in rig's text (a folder's name, say) can't close the field and forge a fix.
+            line = "machine %s %s %s" % (i["status"], i["item"], json.dumps(clean(i["detail"], 200), ensure_ascii=False))
+            if i.get("fix"):
+                line += "; fix: " + json.dumps(clean(i["fix"], 200), ensure_ascii=False)
+            self.machine.append(line)
 
     def report(self):
         out = []
@@ -1923,6 +1987,8 @@ class Check:
             shown += 1
         for w in self.warnings:
             p("warning: " + w)
+        for ln in self.machine or []:
+            p(ln)
         counts = {}
         for st in statuses.values():
             counts[st] = counts.get(st, 0) + 1
