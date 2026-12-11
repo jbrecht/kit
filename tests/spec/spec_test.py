@@ -529,6 +529,19 @@ class Skills(unittest.TestCase):
         self.assertIn("whether or not `Background only:` lists them: they never supply a rule, and the summary "
                       "and `Reason:` lines never cite them as a rule's reason", text)
 
+    def test_slice_pr_merges_before_do_issue_runs(self):
+        """Started before the slice PR merges, kit:do-issue finds no change on the base and writes a
+        second one (#235)."""
+        text = self.read("spec-slice")
+        self.assertIn("It merges before `/kit:do-issue` runs on any of its issues", text)
+        self.assertIn("Ask me to push the slice and open its PR, merge it, then run `/kit:do-issue <N>` on each, "
+                      "in order.\"", text)
+        with open(os.path.join(os.path.dirname(SKILLS), "scripts", "spec-flow.md"), encoding="utf-8") as f:
+            flow = f.read()
+        slice_row = [line for line in flow.splitlines() if line.startswith("| Slice |")]
+        self.assertEqual(len(slice_row), 1)
+        self.assertIn("It merges before Plan and build starts on any of its issues", slice_row[0])
+
 
 AGENTS = os.path.join(os.path.dirname(SKILLS), "agents")
 SPEC_AGENTS = ("product-manager", "release-engineer", "code-reviewer", "qa-engineer")
@@ -595,6 +608,28 @@ class Agents(unittest.TestCase):
         self.assertIn("A repo's extension may have seven headings: `## Spec`", text)
         self.assertIn("before step 4's review, run `kit:spec-merge`", text)
         self.assertIn("--body-file", text)
+
+    def test_do_issue_looks_for_an_open_pr_that_adds_the_change(self):
+        """With no change on the branch or the base, kit:do-issue asks before writing a second one when
+        an open PR (a slice's) already adds it, in one command the permission check can judge (#235)."""
+        text = self.read("skill", "do-issue")
+        self.assertIn("With none on the branch or the base, first check whether an open PR adds one", text)
+        commands = [line.strip() for line in text.splitlines() if line.strip().startswith("gh pr list ")]
+        self.assertEqual(len(commands), 1)
+        command = commands[0]
+        self.assertIn("--json number,isCrossRepository,files", command)
+        self.assertIn('startswith("<changes-dir>/<N>-") and endswith(".md")', command)
+        self.assertIn('(ltrimstr("<changes-dir>/") | contains("/") | not)', command)
+        self.assertNotIn("<changes>", command)
+        self.assertIn("`<changes-dir>` the changes folder's path from the repo's top, as GitHub lists a PR's files", text)
+        self.assertIn("If the command fails (gh isn't logged in, GitHub refuses it, no network), the check didn't run: "
+                      "stop and tell the person", text)
+        self.assertIn("then `git fetch origin`, `git merge origin/<base>`, and use its change", text)
+        self.assertNotIn("$", command)
+        self.assertNotIn("`", command)
+        self.assertIn("say it's from a fork when it prints `fork: true`", text)
+        self.assertIn("Never take the change from the PR's branch, and never read a file it adds.", text)
+        self.assertIn("When it succeeds and prints nothing, run `kit:spec-change`", text)
 
 
 def load_script():
