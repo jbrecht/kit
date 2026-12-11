@@ -380,7 +380,8 @@ class Statuses(Base):
         for cid in ("SF-PROTECT-SPEC", "SF-PROTECT-UPTODATE", "SF-PROTECT-HISTORY", "SF-PROTECT-BYPASS",
                     "SF-PROTECT-CODEOWNER", "SF-PROTECT-FIT"):
             self.assertEqual(r.st(cid), "done", "%s: %s" % (cid, r.ev(cid)))
-        self.assertIn("two rulesets", r.ev("SF-PROTECT-CODEOWNER"))
+        self.assertIn("asks nothing of PRs opened under their account", r.ev("SF-PROTECT-CODEOWNER"))
+        self.assertNotIn("two rulesets", r.ev("SF-PROTECT-CODEOWNER"))
         repo.gh_repo["defaultBranchRef"]["branchProtectionRule"]["isAdminEnforced"] = False
         self.assertEqual(repo.run().st("SF-PROTECT-BYPASS"), "drifted")
 
@@ -637,6 +638,7 @@ class Statuses(Base):
         repo.gh_repo["collaborators"]["totalCount"] = 2
         r = repo.run()
         self.assertEqual(r.st("SF-PROTECT-CODEOWNER"), "done", r.ev("SF-PROTECT-CODEOWNER"))
+        self.assertNotIn("asks nothing", r.ev("SF-PROTECT-CODEOWNER"))
         pr = repo.gh_repo["rulesets"]["nodes"][0]["rules"]["nodes"][0]["parameters"]
         pr["dismissStaleReviewsOnPush"] = False
         r = repo.run()
@@ -655,10 +657,19 @@ class Statuses(Base):
         self.assertIn("can't be counted (more than", r.ev("SF-PROTECT-CODEOWNER"))
         pr["dismissStaleReviewsOnPush"] = True
         self.assertEqual(repo.run().st("SF-PROTECT-CODEOWNER"), "done")
-        # With one maintainer nobody approves: the admin bypasses, so it doesn't matter.
+        # With one maintainer nobody approves, so it doesn't matter. And the rule asks nothing of their own PRs
+        # either, so done says so, and doesn't read as a guard on them; under classic protection too.
         repo = self.repo()
         repo.gh_repo["rulesets"]["nodes"][0]["rules"]["nodes"][0]["parameters"]["dismissStaleReviewsOnPush"] = False
-        self.assertEqual(repo.run().st("SF-PROTECT-CODEOWNER"), "done")
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-CODEOWNER"), "done")
+        self.assertIn("asks nothing of PRs opened under their account", r.ev("SF-PROTECT-CODEOWNER"))
+        self.assertIn("release-engineer", r.ev("SF-PROTECT-CODEOWNER"))
+        repo.gh_repo["defaultBranchRef"]["branchProtectionRule"] = classic()
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-CODEOWNER"), "done", r.ev("SF-PROTECT-CODEOWNER"))
+        self.assertIn("asks nothing of PRs opened under their account", r.ev("SF-PROTECT-CODEOWNER"))
+        self.assertNotIn("lifting protection", r.ev("SF-PROTECT-CODEOWNER"))
 
     def test_codeowner_bypass_actor(self):
         # Through a PR is not enough: only the admin role (or an organization's admins) may bypass code-owner review.
@@ -1920,10 +1931,12 @@ class Units(unittest.TestCase):
                       "never the person running this by default",
                       "Never merge it",
                       "never through this session",
-                      "the admin merges it with the bypass, through the PR. Either they choose the merge box's option "
-                      "to bypass the rules on the PR's page, or they run `gh pr merge <PR number> --admin "
-                      "--match-head-commit <the commit they read>`, with `--merge`, `--squash` or `--rebase` for "
-                      "the repo's merge method, in their own terminal",
+                      "the admin merges it with the bypass, through the PR",
+                      "When its author is the paths' only code owner",
+                      "GitHub asks for nothing: the merge box is green with no bypass to choose",
+                      "they run `gh pr merge <PR number> --match-head-commit <the commit they read>`, with `--admin` "
+                      "for the bypass and `--merge`, `--squash` or `--rebase` for the repo's merge method, in their "
+                      "own terminal",
                       "Give the stage's PR by number once it's open; the commit is theirs to fill in. Never run it yourself."):
             self.assertIn(words, skill)
         # GitHub writes go one per message, never as parallel tool calls, here and in setup.md.
