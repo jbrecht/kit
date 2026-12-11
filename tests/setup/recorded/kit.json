@@ -5,18 +5,6 @@
     "byteSize": 550,
     "text": "{\n  \"$schema\": \"https://json.schemastore.org/claude-code-marketplace.json\",\n  \"name\": \"jbrecht\",\n  \"description\": \"jbrecht's shared Claude Code agents and skills\",\n  \"owner\": {\n    \"name\": \"John Brecht\"\n  },\n  \"plugins\": [\n    {\n      \"name\": \"kit\",\n      \"description\": \"Shared agents and skills for jbrecht's repos, each repo adding its own knowledge as an extension\",\n      \"source\": {\n        \"source\": \"git-subdir\",\n        \"url\": \"https://github.com/jbrecht/kit.git\",\n        \"path\": \"plugins/kit\",\n        \"ref\": \"v1.10.1\"\n      }\n    }\n  ]\n}\n"
    },
-   "deployKeys": {
-    "nodes": [
-     {
-      "readOnly": true,
-      "title": "kit read: octo/other"
-     },
-     {
-      "readOnly": true,
-      "title": "kit read: octo/widgets"
-     }
-    ]
-   },
    "refs": {
     "nodes": [
      {
@@ -56,8 +44,7 @@
       }
      }
     ]
-   },
-   "viewerPermission": "ADMIN"
+   }
   }
  }
 }
