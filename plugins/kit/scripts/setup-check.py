@@ -39,6 +39,9 @@ WRITE = ("WRITE", "MAINTAIN", "ADMIN")
 OPTOUT_FILE = ".claude/kit/skills/setup.md"
 CODEOWNERS_AT = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 WORKFLOW = ".github/workflows/spec.yml"
+OWNED_WORKFLOW = ".github/workflows/code-owned.yml"
+OWNED = "Code owned"         # the check that fails a PR touching a code-owned path, and its workflow's name
+OWNED_EVENT = "pull_request_target"     # its trigger, which GitHub's default policy blocks in a public repo
 SWITCH = ".claude/kit/skills/do-issue.md"
 SEVERITIES = ("severity: breaks", "severity: wrong", "severity: minor")
 MACHINE = os.path.join(".claude", "rig", "machine-state.py")   # under HOME: rig's machine check, when installed
@@ -64,12 +67,15 @@ CHECKS = [
     ("SF-EXT", "spec", False),
     ("SF-LABEL", "spec", False),
     ("SF-WORKFLOW", "spec", True),
+    ("SF-OWNED-WORKFLOW", "spec", True),
+    ("SF-OWNED-POLICY", "spec", False),
     ("SF-CODEOWNERS", "spec", True),
     ("SF-PROTECT-SPEC", "spec", False),
     ("SF-PROTECT-UPTODATE", "spec", False),
     ("SF-PROTECT-HISTORY", "spec", False),
     ("SF-PROTECT-BYPASS", "spec", False),
     ("SF-PROTECT-CODEOWNER", "spec", False),
+    ("SF-PROTECT-OWNED", "spec", False),
     ("SF-PROTECT-FIT", "spec", False),
     ("SF-GENERATED", "spec", False),
     ("SF-PROSE", "spec", False),
@@ -90,6 +96,7 @@ QUERY_REPO = """query SetupRepo($owner: String!, $name: String!, $projectOwner: 
   repository(owner: $owner, name: $name) {
     nameWithOwner
     viewerPermission
+    visibility
     defaultBranchRef {
       name
       target { oid }
@@ -139,6 +146,7 @@ QUERY_REPO = """query SetupRepo($owner: String!, $name: String!, $projectOwner: 
     owners3: object(expression: "HEAD:docs/CODEOWNERS") { ...B }
     specJson: object(expression: "HEAD:.spec.json") { ...B }
     workflow: object(expression: "HEAD:.github/workflows/spec.yml") { ...B }
+    workflows: object(expression: "HEAD:.github/workflows") { ... on Tree { entries { name mode object { ...B } } } }
     doIssue: object(expression: "HEAD:.claude/kit/skills/do-issue.md") { ...B }
     claudeMd: object(expression: "HEAD:CLAUDE.md") { ...B }
   }
@@ -233,7 +241,7 @@ class Git:
 
 
 class GH:
-    """Read-only gh calls: GraphQL queries with fixed text. One try each."""
+    """Read-only gh calls: GraphQL queries with fixed text, REST with -X GET. One try each."""
 
     def __init__(self):
         self.calls = 0
@@ -269,6 +277,12 @@ class GH:
             else:
                 argv += ["-f", "%s=%s" % (k, v)]
         return self._run(argv)
+
+    def get(self, path):
+        data, err = self._run(["api", "-X", "GET", path])
+        if isinstance(data, dict) and "message" in data and "status" in data and not err:
+            err = clean(data.get("message"), 80)
+        return data, err
 
 
 # ---------------------------------------------------------------- files
@@ -348,6 +362,35 @@ def lines_of(text):
     """Lines as git and GitHub break them: on \\n only, a trailing \\r dropped (splitlines also breaks
     on \\v, \\f, \\x1c-\\x1e, \\x85 and U+2028/9, which would make headings GitHub doesn't show)."""
     return [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
+
+
+YAML_BREAKS = r"\r(?!\n)|[\x85\u2028\u2029]"
+
+
+def yaml_breaks(text):
+    """The characters in a workflow that a YAML parser may read as a line break but lines_of doesn't: a CR not
+    before a LF, NEL, U+2028 and U+2029. Comparing line by line can't see what one hides after it."""
+    return sorted({{"\r": "CR", "\x85": "NEL"}.get(c, "U+%04X" % ord(c)) for c in re.findall(YAML_BREAKS, text)})
+
+
+def policy_scope(cond):
+    """Which workflows an Actions policy's conditions take in, as far as code-owned.yml goes: "only" (that file
+    alone), "none" (not that file) or "wide" (it and maybe others; a glob counts, since this check doesn't match
+    GitHub's globs). No workflow_path condition takes in every workflow."""
+    wp = cond.get("workflow_path") if isinstance(cond, dict) else None
+    if not wp:
+        return "wide"
+    inc, exc = wp.get("include") if isinstance(wp, dict) else None, wp.get("exclude") if isinstance(wp, dict) else None
+    if not isinstance(inc, list) or not isinstance(exc, list) or not all(isinstance(x, str) for x in inc + exc):
+        return "wide"
+    if OWNED_WORKFLOW in exc:
+        return "none"
+    globbed = [x for x in inc + exc if x == "~ALL" or re.search(r"[*?\[{!]", x)]
+    if inc == [OWNED_WORKFLOW] and not globbed:
+        return "only"
+    if inc and OWNED_WORKFLOW not in inc and not globbed:
+        return "none"
+    return "wide"
 
 
 def section(text, heading):
@@ -517,10 +560,25 @@ def fenced_block(text, first_line):
     return None
 
 
-def norm_workflow(lines, default_branch, cite):
-    out = []
+def norm_workflow(lines, default_branch, cite, comments=True):
+    """A workflow's lines as compared: blank lines, step display names, the checkout's pin and, when comments is
+    true, YAML comments set aside. Never a `#` in a `run:` line or its script: in the shell, one inside an open
+    quote isn't a comment, so text after it runs, and dropping it would hide that."""
+    out, script = [], None      # script: the column of the `run:` key whose block scalar is open
     for ln in lines:
-        s = re.sub(r"(^|\s)#.*$", "", ln).rstrip()
+        indent = len(ln) - len(ln.lstrip())
+        if script is not None and (not ln.strip() or indent > script):
+            if ln.strip():
+                out.append(ln.rstrip())
+            continue
+        script = None
+        m = re.match(r"^(\s*(?:-\s+)?)run:", ln)
+        if m:
+            if re.match(r"^\s*(?:-\s+)?run:\s*[|>][-+0-9]*\s*$", ln):
+                script = len(m.group(1))
+            out.append(ln.rstrip())
+            continue
+        s = (re.sub(r"(^|\s)#.*$", "", ln) if comments else ln).rstrip()
         if not s.strip():
             continue
         s = re.sub(r"^(\s*)- name: .*$", r"\1- name: <step>", s)
@@ -529,8 +587,8 @@ def norm_workflow(lines, default_branch, cite):
     return out
 
 
-def expected_workflow(block, default_branch, cite):
-    lines = norm_workflow(block, default_branch, cite)
+def expected_workflow(block, default_branch, cite, comments=True):
+    lines = norm_workflow(block, default_branch, cite, comments)
     lines = [re.sub(r"^(\s*branches: )\[main\]$", r"\1[%s]" % default_branch, ln) for ln in lines]
     if not cite:
         lines = [ln for ln in lines if '"$spec" refs ' not in ln]
@@ -1088,6 +1146,8 @@ class Check:
                 self.set("SF-EXT", "skipped", "optional (spec-flow step 4): no ## Code map in .claude/kit/skills/spec-audit.md")
         # SF-WORKFLOW
         self.check_workflow(workflow_text, wf_why, cfg)
+        # SF-OWNED-WORKFLOW
+        self.check_owned_workflow()
         # SF-CODEOWNERS
         self.check_codeowners()
         if self.fast:
@@ -1164,6 +1224,11 @@ class Check:
         if text is None:
             self.set("SF-WORKFLOW", "missing", "%s: %s" % (WORKFLOW, why))
             return
+        odd = yaml_breaks(text)
+        if odd:
+            self.set("SF-WORKFLOW", "drifted", "holds %s, which YAML may read as a new line where a comparison by "
+                     "line sees none" % ", ".join(odd))
+            return
         flow, _ = read_text(self.script_dir, "spec-flow.md")
         block = fenced_block(flow or "", "name: Spec")
         if block is None:
@@ -1200,6 +1265,98 @@ class Check:
                 if len(diffs) >= 4:
                     break
         self.set("SF-WORKFLOW", "drifted", "differs from spec-flow.md: %s%s" % ("; ".join(diffs), which))
+
+    def owned_workflows(self):
+        """(code-owned.yml's text or None, why, {other workflow's file name: text}, where it was read), or None
+        when GitHub can't be read. The full check reads GitHub's default branch, whose copy pull_request_target
+        runs; --fast reads this checkout."""
+        others = {}
+        if self.fast:
+            text, why = self.wt(OWNED_WORKFLOW)
+            try:
+                names = os.listdir(os.path.join(self.top, ".github", "workflows")) \
+                    if lkind(self.top, ".github/workflows") == "dir" else []
+            except OSError:
+                names = []
+            for f in sorted(names)[:200]:
+                rel = ".github/workflows/" + f
+                if rel != OWNED_WORKFLOW and f.endswith((".yml", ".yaml")):
+                    t, _ = read_text(self.top, rel)
+                    if t is not None:
+                        others[f] = t
+            return text, why, others, "this checkout's"
+        if self.rq("repository") is None or self.field_error("repository", "workflows"):
+            return None
+        text, why = None, "absent"
+        for e in (self.rq("repository", "workflows") or {}).get("entries") or []:
+            blob = (e or {}).get("object") if isinstance((e or {}).get("object"), dict) else {}
+            name = (e or {}).get("name")
+            if name == OWNED_WORKFLOW.rsplit("/", 1)[1]:
+                if e.get("mode") not in (0o100644, 0o100755) or "text" not in blob:
+                    why = "not a regular file"
+                elif blob.get("isTruncated") or blob.get("text") is None:
+                    why = "can't be read whole"
+                else:
+                    text, why = blob["text"], None
+            elif isinstance(name, str) and name.endswith((".yml", ".yaml")) and isinstance(blob.get("text"), str):
+                others[name] = blob["text"]
+        return text, why, others, "GitHub's default branch's"
+
+    def check_owned_workflow(self):
+        got = self.owned_workflows()
+        if got is None:
+            self.set("SF-OWNED-WORKFLOW", "unchecked", "can't read GitHub's default branch (%s)" % (
+                self.origin_why or self.repo_why("workflows")))
+            return
+        text, why, others, where = got
+        if text is None:
+            self.set("SF-OWNED-WORKFLOW", "missing" if why == "absent" else "drifted",
+                     "%s %s: %s" % (where, OWNED_WORKFLOW, why))
+            return
+        flow, _ = read_text(self.script_dir, "spec-flow.md")
+        block = fenced_block(flow or "", "name: " + OWNED)
+        if block is None:
+            self.set("SF-OWNED-WORKFLOW", "unchecked", "no Code owned workflow found in this kit's spec-flow.md")
+            return
+        odd = yaml_breaks(text)
+        if odd:
+            self.set("SF-OWNED-WORKFLOW", "drifted", "%s %s holds %s, which YAML may read as a new line where a "
+                     "comparison by line sees none" % (where, OWNED_WORKFLOW, ", ".join(odd)))
+            return
+        default = self.base_name or "main"
+        # Compared with its comments: the block has none, so any text added after a `#` shows as drift.
+        want = expected_workflow(block, default, True, comments=False)
+        got = norm_workflow(lines_of(text), default, True, comments=False)
+        named = re.compile(r"^\s*name:\s*[\"']?%s[\"']?\s*$" % OWNED, re.I)
+        clash = sorted(f for f, t in others.items() if any(named.match(re.sub(r"(^|\s)#.*$", "", ln))
+                                                           for ln in re.split(r"\n|" + YAML_BREAKS, t)))
+        diffs = []
+        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, want, got, autojunk=False).get_opcodes():
+            if op == "equal":
+                continue
+            for k in range(max(i2 - i1, j2 - j1)):
+                old = want[i1 + k] if i1 + k < i2 else None
+                new = got[j1 + k] if j1 + k < j2 else None
+                # A changed line from a little before where it first differs, so a tail added to a long line shows.
+                cut = 0
+                if old is not None and new is not None:
+                    cut = len(os.path.commonprefix([old, new]))
+                    cut = cut - 20 if cut > 40 else 0
+                for sign, ln in (("-", old), ("+", new)):
+                    if ln is not None:
+                        diffs.append(q(sign + ("…" if cut else "") + ln[cut:], 90))
+            if len(diffs) >= 4:
+                break
+        diffs = diffs[:4]
+        if clash:
+            diffs.append("another workflow names a job or workflow Code owned, which could report the check: " +
+                         ", ".join(q(f, 60) for f in clash[:3]))
+        if diffs:
+            self.set("SF-OWNED-WORKFLOW", "drifted", "%s %s differs from spec-flow.md: %s" % (
+                where, OWNED_WORKFLOW, "; ".join(diffs)))
+        else:
+            self.set("SF-OWNED-WORKFLOW", "done", "%s %s matches spec-flow.md (step names aside), and no other "
+                     "workflow has a name: line that's Code owned" % (where, OWNED_WORKFLOW))
 
     def owners_file(self):
         for rel in CODEOWNERS_AT:
@@ -1265,8 +1422,8 @@ class Check:
 
     def check_github_spec(self, cfg):
         repo = self.rq("repository")
-        gh_ids = ("SF-LABEL", "SF-PROTECT-SPEC", "SF-PROTECT-UPTODATE", "SF-PROTECT-HISTORY",
-                  "SF-PROTECT-BYPASS", "SF-PROTECT-CODEOWNER", "SF-PROTECT-FIT", "SF-GENERATED")
+        gh_ids = ("SF-LABEL", "SF-OWNED-POLICY", "SF-PROTECT-SPEC", "SF-PROTECT-UPTODATE", "SF-PROTECT-HISTORY",
+                  "SF-PROTECT-BYPASS", "SF-PROTECT-CODEOWNER", "SF-PROTECT-OWNED", "SF-PROTECT-FIT", "SF-GENERATED")
         if not self.owner or not repo:
             why = self.origin_why or self.repo_why()
             for cid in gh_ids:
@@ -1283,8 +1440,96 @@ class Check:
             self.set("SF-LABEL", "done", "label %s exists" % q(label, 40))
         else:
             self.set("SF-LABEL", "unchecked" if self.labels_partial else "missing", "no label %s" % q(label, 40))
+        self.check_owned_policy()
         self.check_protection()
         self.check_generated(cfg)
+
+    def check_owned_policy(self):
+        """SF-OWNED-POLICY: in a public repo, GitHub's default Actions policy blocks pull_request_target, so the
+        Code owned workflow never starts unless an Actions policy allows that event for it."""
+        cid = "SF-OWNED-POLICY"
+        vis = self.rq("repository", "visibility")
+        if vis in ("PRIVATE", "INTERNAL"):
+            self.set(cid, "skipped", "the repo is %s, and GitHub's default policy blocks %s only in public repos" % (
+                vis.lower(), OWNED_EVENT))
+            return
+        if vis != "PUBLIC":
+            self.set(cid, "unchecked", "the repo's visibility can't be read")
+            return
+        if self.res.get("SF-OWNED-WORKFLOW", ("",))[0] == "missing":
+            # Nothing to start yet, and a repo without the flow spends no calls (or a non-admin's refusal) on it.
+            self.set(cid, "missing", "no Code owned workflow on the default branch yet: in a public repo it needs an "
+                     "Actions policy allowing %s for %s, read once the workflow is there" % (OWNED_EVENT, OWNED_WORKFLOW))
+            return
+        base = "repos/%s/%s/actions/policies" % (self.owner, self.name)
+        listed, err = self.gh.get(base + "?per_page=100")
+        pols = listed.get("policies") if isinstance(listed, dict) else None
+        if err or not isinstance(pols, list):
+            self.set(cid, "unchecked", "the repo's Actions policies can't be read (%s); reading them needs admin" % (
+                err or "not a list"))
+            return
+        if len(pols) > 20:
+            self.set(cid, "unchecked", "the repo has more Actions policies than this check reads (20)")
+            return
+        if listed.get("total_count") != len(pols):
+            self.set(cid, "unchecked", "GitHub's count of the repo's Actions policies doesn't match the list it gave")
+            return
+        allow, wide, other, block = [], [], [], []
+        for p in pols:
+            if not isinstance(p, dict) or p.get("enforcement") != "active":
+                continue                # disabled or evaluate: neither allows nor blocks a run
+            name = q(p.get("name"), 40)
+            d, err = self.gh.get("%s/%d" % (base, p["id"])) if isinstance(p.get("id"), int) else (None, "no id")
+            rules = d.get("rules") if isinstance(d, dict) else None
+            if err or not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
+                self.set(cid, "unchecked", "Actions policy %s can't be read (%s)" % (name, err or "no list of rules"))
+                return
+            scope = policy_scope(d.get("conditions"))
+            ok = False
+            for r in rules:
+                t = r.get("type")
+                params = r.get("parameters") if isinstance(r.get("parameters"), dict) else {}
+                events = params.get("allowed_events")
+                if t == "restrict_action_events" and not (isinstance(events, list) and
+                                                          all(isinstance(e, str) for e in events)):
+                    self.set(cid, "unchecked", "Actions policy %s lists its events in a form this check doesn't "
+                             "read" % name)
+                    return
+                if t == "restrict_action_events":
+                    if OWNED_EVENT in events:
+                        ok = True
+                    elif scope != "none":
+                        block.append("%s allows other events but not %s" % (name, OWNED_EVENT))
+                elif scope == "none":
+                    continue
+                elif t == "restrict_actions_actors":
+                    block.append("%s limits who may start it, so a PR anyone else opens waits" % name)
+                else:
+                    block.append("%s has a rule this check doesn't judge (%s)" % (name, q(t, 40)))
+            if ok:
+                # Allowing the event for any workflow but code-owned.yml alone is wider than spec-flow.md allows.
+                {"only": allow, "none": other}.get(scope, wide).append(name)
+        what = "%s for %s" % (OWNED_EVENT, OWNED_WORKFLOW)
+        if block:
+            self.set(cid, "drifted", "an active Actions policy that may take in %s stops it: %s" % (
+                OWNED_WORKFLOW, "; ".join(block[:3])))
+        elif wide or other:
+            said = []
+            if wide:
+                said.append("%s allows %s for workflows beyond %s alone: narrow it to %s alone" % (
+                    ", ".join(wide[:3]), OWNED_EVENT, OWNED_WORKFLOW, OWNED_WORKFLOW))
+            if other:
+                said.append("%s allows %s for workflows other than %s: take the event out of it" % (
+                    ", ".join(other[:3]), OWNED_EVENT, OWNED_WORKFLOW))
+            if not allow and not wide:
+                said.append("no active Actions policy allows it for %s, so Code owned never starts" % OWNED_WORKFLOW)
+            self.set(cid, "drifted", "spec-flow.md › Fork PRs allows %s only for a job built like Code owned: %s" % (
+                OWNED_EVENT, "; ".join(said)))
+        elif not allow:
+            self.set(cid, "missing", "no active Actions policy allows %s: GitHub's default policy blocks it in a "
+                     "public repo, so Code owned never starts, and a PR that requires it waits" % what)
+        else:
+            self.set(cid, "done", "Actions policy %s allows %s alone" % (allow[0], what))
 
     def rules_for_default(self):
         """(source name, kind, data) for every enforcing rule source on the default branch."""
@@ -1303,7 +1548,7 @@ class Check:
 
     def check_protection(self):
         ids = ("SF-PROTECT-SPEC", "SF-PROTECT-UPTODATE", "SF-PROTECT-HISTORY", "SF-PROTECT-BYPASS",
-               "SF-PROTECT-CODEOWNER", "SF-PROTECT-FIT")
+               "SF-PROTECT-CODEOWNER", "SF-PROTECT-OWNED", "SF-PROTECT-FIT")
         for f in ("rulesets", "defaultBranchRef"):
             if self.rq("repository", f) is None or self.field_error("repository", f):
                 for cid in ids:
@@ -1319,13 +1564,17 @@ class Check:
         self.protection_hidden = not admin or bool(partial)
         sources = self.rules_for_default()
         spec_req, any_src, strict, ff, dele, codeowner, prs = [], [], [], [], [], [], []
+        owned, names_spec = [], set()     # (label, kind, source, from Actions) requiring Code owned; ids naming Spec
         for label, kind, d in sources:
             if kind == "ruleset":
                 for rule in (d.get("rules") or {}).get("nodes") or []:
                     t, p = rule.get("type"), rule.get("parameters") or {}
                     if t == "REQUIRED_STATUS_CHECKS":
                         for c in p.get("requiredStatusChecks") or []:
+                            if c.get("context") == OWNED:
+                                owned.append((label, kind, d, c.get("integrationId") == ACTIONS_APP))
                             if c.get("context") == "Spec":
+                                names_spec.add(id(d))
                                 if c.get("integrationId") == ACTIONS_APP:
                                     spec_req.append((label, kind, d))
                                     if p.get("strictRequiredStatusChecksPolicy"):
@@ -1345,6 +1594,8 @@ class Check:
             else:
                 if d.get("requiresStatusChecks"):
                     for c in d.get("requiredStatusChecks") or []:
+                        if c.get("context") == OWNED:
+                            owned.append((label, kind, d, ((c.get("app") or {}).get("databaseId")) == ACTIONS_APP))
                         if c.get("context") == "Spec":
                             if ((c.get("app") or {}).get("databaseId")) == ACTIONS_APP:
                                 spec_req.append((label, kind, d))
@@ -1416,6 +1667,50 @@ class Check:
             else:
                 self.set("SF-PROTECT-BYPASS", "drifted", "Spec can be bypassed (%s): spec-flow's Spec gate allows no "
                          "bypass" % ", ".join(open_))
+        # OWNED: required from Actions by a ruleset that only an admin can bypass, through a PR, and that doesn't
+        # also require Spec, since a bypass skips every rule in its ruleset. A source that requires it and that
+        # nobody can bypass leaves every code-owned PR stuck, however good the others are.
+        ok, bad, unknown, stuck = [], [], [], []
+        for label, kind, d, from_actions in owned:
+            if kind == "classic":
+                if d.get("isAdminEnforced") is True:
+                    stuck.append("%s requires it for administrators too, so a code-owned PR can't merge: require it "
+                                 "only in the Code owner review ruleset" % label)
+                else:
+                    bad.append("%s can't hold it: it leaves administrators out, so they can push directly; use the "
+                               "Code owner review ruleset" % label)
+                continue
+            readable = self.ruleset_readable(d)
+            nobody = readable and not (d["bypassActors"].get("totalCount") or 0)
+            if nobody:
+                stuck.append("%s requires it and has no bypass, so a code-owned PR can't merge: %s" % (label, (
+                    "require Code owned in Code owner review instead" if id(d) in names_spec else
+                    "add the admin role, for pull requests only")))
+            elif not from_actions:
+                bad.append("%s requires it from any source: require GitHub Actions" % label)
+            elif id(d) in names_spec:
+                bad.append("%s also requires Spec, which its bypass would skip too: require Code owned in Code owner "
+                           "review" % label)
+            else:
+                g = self.codeowner_held(d)
+                if g is None:
+                    unknown.append(label)
+                elif isinstance(g, str):
+                    bad.append("%s can be bypassed %s: allow only the admin role, through a PR" % (label, g))
+                else:
+                    ok.append(label)
+        if not owned:
+            self.set("SF-PROTECT-OWNED", "missing", "nothing requires the Code owned check")
+        elif stuck:
+            self.set("SF-PROTECT-OWNED", "drifted", "; ".join(stuck))
+        elif ok:
+            self.set("SF-PROTECT-OWNED", "done", "Code owned required from GitHub Actions by %s, which only an "
+                     "admin can bypass, through a PR" % ", ".join(ok))
+        elif unknown:
+            self.set("SF-PROTECT-OWNED", "unchecked", "Code owned required (%s), but who may bypass it can't be read: "
+                     "needs admin on the repo, or on the organization for its ruleset" % ", ".join(unknown))
+        else:
+            self.set("SF-PROTECT-OWNED", "drifted", "; ".join(bad))
         # CODEOWNER
         if not codeowner:
             self.set("SF-PROTECT-CODEOWNER", "missing", "code-owner review isn't required")
@@ -1444,10 +1739,8 @@ class Check:
                 self.set("SF-PROTECT-CODEOWNER", "drifted", "code-owner review required (%s), but an approval survives "
                          "later pushes: dismiss stale approvals when new commits are pushed" % ", ".join(held))
             elif held:
-                self.set("SF-PROTECT-CODEOWNER", "done", "code-owner review required (%s)%s" % (", ".join(held), (
-                    "; with one maintainer, it asks nothing of PRs opened under their account, their agents' included, "
-                    "since GitHub doesn't ask an author to review their own PR: release-engineer's flag is the check "
-                    "on those") if len(self.writers() or ()) == 1 else ""))
+                self.set("SF-PROTECT-CODEOWNER", "done", "code-owner review required (%s)%s" % (
+                    ", ".join(held), self.sole_owner_note() if len(self.writers() or ()) == 1 else ""))
             elif unknown:
                 self.set("SF-PROTECT-CODEOWNER", "unchecked", "code-owner review required (%s), but who may bypass it "
                          "can't be read: needs admin on the repo, or on the organization for its ruleset" % ", ".join(unknown))
@@ -1488,6 +1781,20 @@ class Check:
                              if not admin else "; GitHub returned an error for part of the protection (%s), so this "
                              "may be wrong" % clean("/".join(str(x) for x in partial[0]) if isinstance(partial, list)
                                                      else "a null ruleset", 80)))
+
+    def sole_owner_note(self):
+        """What checks a sole maintainer's own code-owned PRs, which the code-owner rule asks nothing of."""
+        note = ("; with one maintainer, it asks nothing of PRs opened under their account, their agents' included, "
+                "since GitHub doesn't ask an author to review their own PR: ")
+        if self.res.get("SF-PROTECT-OWNED", ("",))[0] == "done" and self.res.get("SF-OWNED-WORKFLOW", ("",))[0] == \
+                "done" and self.res.get("SF-OWNED-POLICY", ("",))[0] in ("done", "skipped"):
+            return note + "the Code owned check makes those need a bypass"
+        ids = "SF-OWNED-WORKFLOW, SF-OWNED-POLICY, SF-PROTECT-OWNED"
+        d = self.rq("repository", "doIssue")
+        if isinstance(d, dict) and section(d.get("text") or "", "Spec") is not None:
+            return note + "until Code owned is in force (%s), release-engineer's flag at the ship gate is the only " \
+                "check on those" % ids
+        return note + "nothing checks those until Code owned is in force (%s)" % ids
 
     def ruleset_readable(self, rs):
         """Whether this viewer can trust a ruleset's bypass list: only admins see bypass actors, and a
@@ -1555,11 +1862,11 @@ class Check:
             if kind == "ruleset":
                 for rule in (d.get("rules") or {}).get("nodes") or []:
                     for c in ((rule.get("parameters") or {}).get("requiredStatusChecks") or []):
-                        if c.get("context") != "Spec" and c.get("integrationId") == ACTIONS_APP:
+                        if c.get("context") not in ("Spec", OWNED) and c.get("integrationId") == ACTIONS_APP:
                             other.add(c.get("context"))
             elif d.get("requiresStatusChecks"):
                 for c in d.get("requiredStatusChecks") or []:
-                    if c.get("context") != "Spec" and ((c.get("app") or {}).get("databaseId")) == ACTIONS_APP:
+                    if c.get("context") not in ("Spec", OWNED) and ((c.get("app") or {}).get("databaseId")) == ACTIONS_APP:
                         other.add(c.get("context"))
         if other:
             self.set("SF-GENERATED", "done", "generated blocks in %d files; also required: %s (which job regenerates "
@@ -1568,7 +1875,7 @@ class Check:
             self.set("SF-GENERATED", "unchecked", "generated blocks in %s; no visible rule requires the job that "
                      "regenerates them, and classic protection is hidden from you" % ", ".join(q(x, 80) for x in marked[:3]))
         else:
-            self.set("SF-GENERATED", "missing", "generated blocks in %s, but only Spec is required: require the job "
+            self.set("SF-GENERATED", "missing", "generated blocks in %s, but no check besides Spec and Code owned is required: require the job "
                      "that regenerates them" % ", ".join(q(x, 80) for x in marked[:3]))
 
     # --- opt-outs
@@ -1753,6 +2060,34 @@ class Check:
                 continue
             if k == "SF-WORKFLOW" and on_base:
                 self.set(k, status, self.res[k][1] + "; opt-out stated but not honored: %s" % on_base)
+            elif k == "SF-OWNED-WORKFLOW" and status == "unchecked":
+                self.set(k, status, self.res[k][1] + "; the stated opt-out can't be honored until the workflow can "
+                         "be read")
+            elif k == "SF-OWNED-WORKFLOW" and status != "missing":
+                self.set(k, status, self.res[k][1] + "; opt-out stated but not honored: a Code owned workflow is "
+                         "there, and runs as it is")
+            elif k == "SF-OWNED-WORKFLOW" and self.res.get("SF-PROTECT-OWNED", ("",))[0] not in ("", "missing",
+                                                                                                "skipped"):
+                self.set(k, status, self.res[k][1] + "; opt-out stated but not honored: %s" % (
+                    "a rule may require Code owned (SF-PROTECT-OWNED is unchecked)"
+                    if self.res["SF-PROTECT-OWNED"][0] == "unchecked" else
+                    "a rule requires Code owned, which nothing would report, so every PR waits on it"))
+            elif k == "SF-PROTECT-OWNED" and status != "missing":
+                # Honored only while nothing requires the check: a rule that does is set up, however it's built.
+                self.set(k, status, self.res[k][1] + "; opt-out stated but not honored: %s" % (
+                    "it can't be read" if status == "unchecked" else "a rule requires Code owned"))
+            elif k == "SF-OWNED-POLICY" and status == "skipped":
+                pass                    # a private repo needs no policy: nothing to opt out of
+            elif k == "SF-OWNED-POLICY" and (status != "missing" or self.res.get("SF-PROTECT-OWNED", ("",))[0] not in
+                                             ("", "missing", "skipped")):
+                # Honored only while nothing requires Code owned: a rule that does, with the workflow blocked, holds
+                # up every PR.
+                self.set(k, status, self.res[k][1] + "; opt-out stated but not honored: %s" % (
+                    "the policies can't be read" if status == "unchecked" else
+                    "an active policy takes in the workflow" if status == "drifted" else
+                    "a rule may require Code owned (SF-PROTECT-OWNED is unchecked)"
+                    if self.res["SF-PROTECT-OWNED"][0] == "unchecked" else
+                    "a rule requires Code owned, which never starts here, so every PR waits on it"))
             elif k == "SF-WORKFLOW" and guard and owned and status == "missing":
                 # Branch history is what makes SF-PROTECT-HISTORY done in a repo without the CI, so say that only
                 # the protection stands between this opt-out and counting (kit:setup creates it on this line).
@@ -1770,6 +2105,15 @@ class Check:
                     "a rule names Spec" if status == "drifted" else "the protection can't be read"))
             else:
                 self.set(k, "skipped", "stated: %s%s" % (q(stated[k]), tag))
+        # Without the Code owned workflow there's nothing to require.
+        if self.res.get("SF-OWNED-WORKFLOW", ("",))[0] == "skipped" and \
+                self.res.get("SF-PROTECT-OWNED", ("",))[0] == "missing":
+            self.set("SF-PROTECT-OWNED", "skipped", "nothing requires Code owned, and SF-OWNED-WORKFLOW is opted "
+                     "out%s" % tag)
+        if self.res.get("SF-OWNED-WORKFLOW", ("",))[0] == "skipped" and \
+                self.res.get("SF-OWNED-POLICY", ("",))[0] == "missing":
+            self.set("SF-OWNED-POLICY", "skipped", "SF-OWNED-WORKFLOW is opted out, so there's no workflow to "
+                     "allow%s" % tag)
         # SF-PROTECT-BYPASS guards Spec once it's required; with the CI opted out there's nothing to bypass.
         if all(self.res.get(k, ("",))[0] == "skipped" for k in CI_RULES) and \
                 self.res.get("SF-PROTECT-BYPASS", ("",))[0] == "missing":

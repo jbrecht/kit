@@ -389,6 +389,7 @@
    "setupMd": null,
    "specJson": null,
    "viewerPermission": "ADMIN",
+   "visibility": "PUBLIC",
    "workflow": null
   }
  }
