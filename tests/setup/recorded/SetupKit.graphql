@@ -1,10 +1,8 @@
 query SetupKit {
   repository(owner: "jbrecht", name: "kit") {
-    viewerPermission
     catalog: object(expression: "main:.claude-plugin/marketplace.json") { ... on Blob { byteSize text } }
     refs(refPrefix: "refs/tags/", first: 30, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) {
       nodes { name target { oid ... on Tag { target { oid } } } }
     }
-    deployKeys(first: 100) { nodes { title readOnly } }
   }
 }

@@ -63,8 +63,6 @@ CHECKS = [
     ("SF-TARGETS", "spec", True),
     ("SF-EXT", "spec", False),
     ("SF-LABEL", "spec", False),
-    ("SF-KEY", "spec", False),
-    ("SF-SECRET", "spec", False),
     ("SF-WORKFLOW", "spec", True),
     ("SF-CODEOWNERS", "spec", True),
     ("SF-PROTECT-SPEC", "spec", False),
@@ -73,7 +71,6 @@ CHECKS = [
     ("SF-PROTECT-BYPASS", "spec", False),
     ("SF-PROTECT-CODEOWNER", "spec", False),
     ("SF-PROTECT-FIT", "spec", False),
-    ("SF-DEPENDABOT", "spec", False),
     ("SF-GENERATED", "spec", False),
     ("SF-PROSE", "spec", False),
 ]
@@ -84,6 +81,8 @@ FAST = {c[0] for c in CHECKS if c[2]}
 # reads skipped only through the CI opt-outs (apply_optouts), when nothing requires Spec.
 GUARDS = {"SF-CODEOWNERS", "SF-PROTECT-CODEOWNER", "SF-PROTECT-BYPASS", "SF-PROTECT-HISTORY"}
 GROUPS = ("roadmap", "spec")
+# Checks kit no longer makes: kit's repo is public, so the spec workflow needs no deploy key or secret (#256).
+RETIRED = {"SF-KEY", "SF-SECRET", "SF-DEPENDABOT"}
 # Rules that need the Spec workflow: skipped only with it (apply_optouts).
 CI_RULES = ("SF-PROTECT-SPEC", "SF-PROTECT-UPTODATE")
 
@@ -91,7 +90,6 @@ QUERY_REPO = """query SetupRepo($owner: String!, $name: String!, $projectOwner: 
   repository(owner: $owner, name: $name) {
     nameWithOwner
     viewerPermission
-    hasVulnerabilityAlertsEnabled
     defaultBranchRef {
       name
       target { oid }
@@ -171,12 +169,10 @@ fragment P on ProjectV2 {
 
 QUERY_KIT = """query SetupKit {
   repository(owner: "jbrecht", name: "kit") {
-    viewerPermission
     catalog: object(expression: "main:.claude-plugin/marketplace.json") { ... on Blob { byteSize text } }
     refs(refPrefix: "refs/tags/", first: 30, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) {
       nodes { name target { oid ... on Tag { target { oid } } } }
     }
-    deployKeys(first: 100) { nodes { title readOnly } }
   }
 }
 """
@@ -237,7 +233,7 @@ class Git:
 
 
 class GH:
-    """Read-only gh calls: GraphQL queries with fixed text, REST with -X GET. One try each."""
+    """Read-only gh calls: GraphQL queries with fixed text. One try each."""
 
     def __init__(self):
         self.calls = 0
@@ -273,12 +269,6 @@ class GH:
             else:
                 argv += ["-f", "%s=%s" % (k, v)]
         return self._run(argv)
-
-    def get(self, path):
-        data, err = self._run(["api", "-X", "GET", path])
-        if isinstance(data, dict) and "message" in data and "status" in data and not err:
-            err = clean(data.get("message"), 80)
-        return data, err
 
 
 # ---------------------------------------------------------------- files
@@ -547,6 +537,18 @@ def expected_workflow(block, default_branch, cite):
     return lines
 
 
+def with_old_key(want):
+    """The workflow as a repo set up while kit was private has it: the deploy key on both of kit's checkouts."""
+    out, n = [], 0
+    for i, ln in enumerate(want):
+        out.append(ln)
+        m = re.match(r"^(\s*)ref: ", ln)
+        if m and i > 0 and want[i - 1].strip() == "repository: jbrecht/kit":
+            out.append(m.group(1) + "ssh-key: ${{ secrets.KIT_DEPLOY_KEY }}")
+            n += 1
+    return out if n == 2 else None
+
+
 # ---------------------------------------------------------------- the check
 
 class Check:
@@ -561,7 +563,6 @@ class Check:
         self.repo = self.kit = None
         self.repo_err = self.kit_err = None
         self.named = None
-        self.secrets = None
         self.labels_partial = False
         self.installed = None
         self.personal = False
@@ -1091,7 +1092,7 @@ class Check:
         self.check_codeowners()
         if self.fast:
             return
-        self.check_github_spec(cfg, workflow_text)
+        self.check_github_spec(cfg)
         self.set("SF-PROSE", "judge", "read what CLAUDE.md says about the spec flow against the statuses above")
 
     def check_targets(self, sw, lines):
@@ -1173,9 +1174,16 @@ class Check:
         which = "" if self.running_installed() else "; compared with the running kit's copy, not the installed kit's"
         want = expected_workflow(block, default, cite)
         got = norm_workflow(lines_of(text), default, cite)
-        if want == got:
-            self.set("SF-WORKFLOW", "done", "matches spec-flow.md (step names aside)%s%s" % (
-                "" if cite else "; no refs step, as .spec.json has no cite", which))
+        old = with_old_key(want)
+        if want == got or got == old:
+            self.set("SF-WORKFLOW", "done", "matches spec-flow.md (step names aside)%s%s%s" % (
+                "" if cite else "; no refs step, as .spec.json has no cite",
+                "" if want == got else "; still passes KIT_DEPLOY_KEY to kit's two checkouts, which kit no longer "
+                "needs: spec-flow.md › Order, item 4 says how to drop it", which))
+            if got == old and not self.fast:
+                # A done line is only counted, so say it where the report quotes it (--fast stays quiet).
+                self.warnings.append("the Spec workflow still passes KIT_DEPLOY_KEY to kit's checkouts: delete the "
+                                     "secret, then kit's deploy key, then the lines (spec-flow.md › Order, item 4)")
             return
         diffs = []
         unpinned = [ln for ln in got if re.search(r"actions/checkout@(?![0-9a-f]{40}$)", ln) and "<pinned>" not in ln]
@@ -1255,15 +1263,14 @@ class Check:
 
     # --- spec flow on GitHub
 
-    def check_github_spec(self, cfg, workflow_text):
+    def check_github_spec(self, cfg):
         repo = self.rq("repository")
-        gh_ids = ("SF-LABEL", "SF-KEY", "SF-SECRET", "SF-PROTECT-SPEC", "SF-PROTECT-UPTODATE", "SF-PROTECT-HISTORY",
-                  "SF-PROTECT-BYPASS", "SF-PROTECT-CODEOWNER", "SF-PROTECT-FIT", "SF-DEPENDABOT", "SF-GENERATED")
+        gh_ids = ("SF-LABEL", "SF-PROTECT-SPEC", "SF-PROTECT-UPTODATE", "SF-PROTECT-HISTORY",
+                  "SF-PROTECT-BYPASS", "SF-PROTECT-CODEOWNER", "SF-PROTECT-FIT", "SF-GENERATED")
         if not self.owner or not repo:
             why = self.origin_why or self.repo_why()
             for cid in gh_ids:
                 self.set(cid, "unchecked", why)
-            self.secrets = None
             return
         # SF-LABEL
         label = (cfg or {}).get("label", "no-spec-impact") if isinstance(cfg, dict) else "no-spec-impact"
@@ -1276,54 +1283,7 @@ class Check:
             self.set("SF-LABEL", "done", "label %s exists" % q(label, 40))
         else:
             self.set("SF-LABEL", "unchecked" if self.labels_partial else "missing", "no label %s" % q(label, 40))
-        # SF-SECRET, and the latest Spec run as evidence for the key
-        data, err = self.gh.get("repos/%s/%s/actions/secrets?per_page=100" % (self.owner, self.name))
-        self.secrets = None
-        if isinstance(data, dict) and isinstance(data.get("secrets"), list) and not err:
-            self.secrets = {s.get("name") for s in data["secrets"] if isinstance(s, dict)}
-            if "KIT_DEPLOY_KEY" not in self.secrets and (data.get("total_count") or 0) > len(data["secrets"]):
-                self.secrets, err = None, "over 100 secrets; only the first 100 read"
-        run_note = ""
-        if workflow_text is not None:
-            runs, rerr = self.gh.get("repos/%s/%s/actions/workflows/spec.yml/runs?per_page=1&event=pull_request"
-                                     % (self.owner, self.name))
-            wr = (runs or {}).get("workflow_runs") if isinstance(runs, dict) else None
-            if wr:
-                r0 = wr[0]
-                run_note = "latest Spec run on a PR: %s (%s)" % (clean(r0.get("conclusion") or r0.get("status"), 20),
-                                                                clean(str(r0.get("created_at"))[:10], 10))
-            elif not rerr:
-                run_note = "no Spec run on a PR yet"
-        if self.secrets is None:
-            self.set("SF-SECRET", "unchecked", "can't list Actions secrets (%s)%s" % (
-                err or "no access", "; " + run_note if run_note else ""))
-        elif "KIT_DEPLOY_KEY" in self.secrets:
-            self.set("SF-SECRET", "done", "Actions secret KIT_DEPLOY_KEY is set (name only)%s" % (
-                "; " + run_note if run_note else ""))
-        else:
-            self.set("SF-SECRET", "missing", "no Actions secret KIT_DEPLOY_KEY")
-        # SF-KEY
-        title = "kit read: %s/%s" % (self.owner, self.name)
-        krepo = ((self.kit or {}).get("data") or {}).get("repository")
-        keys = (krepo or {}).get("deployKeys")
-        perm = (krepo or {}).get("viewerPermission")
-        if not krepo or keys is None or perm != "ADMIN":
-            why = (self.gql_error(self.kit, self.kit_err, "repository", "deployKeys") or "not returned") \
-                if not krepo or keys is None else "you have %s" % clean(perm or "no access", 20)
-            self.set("SF-KEY", "unchecked", "can't list jbrecht/kit's deploy keys (%s): needs admin on kit; ask "
-                     "kit's owner%s" % (why, "; " + run_note if run_note else ""))
-        else:
-            mine = [k for k in keys.get("nodes") or [] if k and k.get("title") == title]
-            if not mine:
-                self.set("SF-KEY", "missing", "no deploy key titled %s on jbrecht/kit" % q(title))
-            elif len(mine) > 1:
-                self.set("SF-KEY", "drifted", "%d deploy keys titled %s on jbrecht/kit: revoke the old ones" % (len(mine), q(title)))
-            elif not mine[0].get("readOnly"):
-                self.set("SF-KEY", "drifted", "the deploy key %s has write access" % q(title))
-            else:
-                self.set("SF-KEY", "done", "read-only deploy key %s on jbrecht/kit" % q(title))
         self.check_protection()
-        self.check_dependabot()
         self.check_generated(cfg)
 
     def rules_for_default(self):
@@ -1570,47 +1530,6 @@ class Check:
             return None
         return a["totalCount"] == 0
 
-    def check_dependabot(self):
-        files = [r for r in (".github/dependabot.yml", ".github/dependabot.yaml") if lkind(self.top, r) is not None]
-        alerts = self.rq("repository", "hasVulnerabilityAlertsEnabled")
-        on, why = bool(files), files[0] if files else None
-        admin = self.rq("repository", "viewerPermission") == "ADMIN"
-        if not on and not admin:
-            self.set("SF-DEPENDABOT", "unchecked", "no dependabot.yml; whether Dependabot alerts and security updates "
-                     "are on needs admin to read")
-            return
-        if not on and alerts is None:
-            self.set("SF-DEPENDABOT", "unchecked", "can't read whether Dependabot alerts are on (%s)"
-                     % self.repo_why("hasVulnerabilityAlertsEnabled"))
-            return
-        if not on and alerts:
-            data, err = self.gh.get("repos/%s/%s/automated-security-fixes" % (self.owner, self.name))
-            if err and "404" in err:
-                data, err = {"enabled": False}, None        # GitHub's docs: Not Found when updates are off
-            if err or not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
-                self.set("SF-DEPENDABOT", "unchecked", "Dependabot alerts are on; can't read whether its security "
-                         "updates are (%s): needs admin" % (err or "no answer"))
-                return
-            if data["enabled"]:
-                on, why = True, "Dependabot security updates"
-        if not on:
-            self.set("SF-DEPENDABOT", "done", "Dependabot updates are off")
-            return
-        data, err = self.gh.get("repos/%s/%s/dependabot/secrets?per_page=100" % (self.owner, self.name))
-        names = {s.get("name") for s in (data or {}).get("secrets") or [] if isinstance(s, dict)} \
-            if isinstance(data, dict) and not err else None
-        if names is not None and "KIT_DEPLOY_KEY" not in names and \
-                (data.get("total_count") or 0) > len(data.get("secrets") or []):
-            names, err = None, "over 100 secrets; only the first 100 read"
-        if names is None:
-            self.set("SF-DEPENDABOT", "unchecked", "Dependabot is on (%s); can't list its secrets (%s)" % (
-                why, err or "no access"))
-        elif "KIT_DEPLOY_KEY" in names:
-            self.set("SF-DEPENDABOT", "done", "Dependabot is on (%s) and has KIT_DEPLOY_KEY" % why)
-        else:
-            self.set("SF-DEPENDABOT", "missing", "Dependabot is on (%s) but has no KIT_DEPLOY_KEY secret: its PRs fail Spec"
-                     % why)
-
     def check_generated(self, cfg):
         spec_dir = (cfg or {}).get("spec") if isinstance(cfg, dict) else None
         if not (isinstance(spec_dir, str) and safe_rel(spec_dir)) or lkind(self.top, spec_dir) != "dir":
@@ -1759,10 +1678,9 @@ class Check:
             if isinstance(d, dict) and section(d.get("text") or "", "Spec") is not None:
                 return False
             protect = self.res.get("SF-PROTECT-SPEC", ("missing",))[0]
-            if getattr(self, "spec_named", False) or protect in ("done", "drifted") or \
-                    (self.secrets and "KIT_DEPLOY_KEY" in self.secrets):
+            if getattr(self, "spec_named", False) or protect in ("done", "drifted"):
                 return False
-            if protect == "unchecked" or self.secrets is None:
+            if protect == "unchecked":
                 return None
             return True
         claude, _ = read_text(self.top, "CLAUDE.md")
@@ -1786,7 +1704,10 @@ class Check:
         self.group_status = {}
         tag = FAST_TAG if self.fast else ""
         for k in stated:
-            if k not in IDS and k not in GROUPS:
+            if k in RETIRED:
+                self.warnings.append("opt-out %s names a check kit no longer makes (the spec workflow reads kit without a "
+                                     "key now): drop the line" % q(k, 40))
+            elif k not in IDS and k not in GROUPS:
                 self.warnings.append("opt-out %s names no check" % q(k, 40))
             elif k in GUARDS or GROUP.get(k) == "install":
                 self.warnings.append("opt-out %s isn't honored: that check can't be skipped" % q(k, 40))
@@ -1798,7 +1719,7 @@ class Check:
                                         "checkout or the local base")
             elif absent is None:
                 why = ("GitHub couldn't be read (%s)" % (self.origin_why or self.repo_why()) if self.rq("repository") is None
-                       else "its rulesets, branch protection or secrets can't be read (needs admin)" if g == "spec"
+                       else "its branch protection or bypass lists can't be read (needs admin)" if g == "spec"
                        else "the repo's Projects can't be read (gh needs the project scope)")
                 self.group_status[g] = ("unchecked", "none of it is in this checkout or the local base, but %s%s" % (
                     why, "; the stated opt-out can't be honored until it can" if g in stated else ""))

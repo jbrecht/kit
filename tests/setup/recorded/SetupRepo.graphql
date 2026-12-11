@@ -2,7 +2,6 @@ query SetupRepo($owner: String!, $name: String!, $projectOwner: String!, $projec
   repository(owner: $owner, name: $name) {
     nameWithOwner
     viewerPermission
-    hasVulnerabilityAlertsEnabled
     defaultBranchRef {
       name
       target { oid }
