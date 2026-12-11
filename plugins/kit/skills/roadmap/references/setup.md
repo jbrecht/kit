@@ -36,6 +36,13 @@ answers rather than ask open questions. Then confirm:
 
 ## 3. Create labels and milestones
 
+Steps 3–5 write to GitHub, and every session on the owner's account shares one rate limit
+(`kit:roadmap`'s "GitHub rate limits"). Run each write below (each label, milestone, issue
+edit, `gh project` command and `roadmap.sh` call) in a Bash call of its own, sent in a
+message of its own once the previous call has returned and at least a second after it, never
+as parallel tool calls in one message and never chained or looped into one call of your own.
+A `roadmap.sh` call that names several issues paces its own writes and counts as one.
+
 ```bash
 gh label create bug --color d73a4a --description "Something isn't working" --force
 gh label create enhancement --color a2eeef --description "New feature or request" --force
