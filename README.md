@@ -29,6 +29,12 @@ Each person working in the repo then sets up once:
 
 If the repo doesn't use kit, put the same JSON in `.claude/settings.local.json` instead, and check that git ignores that file. Then trust the repo as in step 1 above, and install with `claude plugin install kit@jbrecht --scope local`. Nobody else working in the repo is affected. Reload any VS Code window that was already open, as in step 2. The install can rewrite `.claude/settings.local.json` the same way, but git ignores that file, so there's nothing to restore.
 
+### Without write access
+
+A contributor without write access to the repo, such as someone sending a PR to a public project, can run kit's reviewers, `/kit:review` and `/kit:bug-hunt`'s hunt: they only read. What GitHub would refuse, the skills say up front, before any work leads to it, and offer a draft for a maintainer instead. `/kit:do-issue` and `/kit:land` stop: they claim issues and push to the repo itself, and don't work from a fork. Each checks with `roadmap.sh access`, which prints your permission on the repo, whether you can write to its Project, and what each allows (`kit:roadmap` › *What the person can write*).
+
+To review your own change, clone the repo itself, not your fork, so `origin` is the repo your PR targets and the reviewers compare against its default branch. Add your fork as a second remote, work on a branch, run `/kit:review`, then push the branch to your fork and open the PR.
+
 ## Which kit you run
 
 Everyone runs the release that kit's catalog, [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json), names in its `ref`. Repos don't pin a version.

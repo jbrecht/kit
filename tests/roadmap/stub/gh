@@ -32,6 +32,11 @@
 #   S["default_branch"]: {"name": "main"} (the default), or null for an empty repo
 #   STUB_NO_BROWSER=1     gh project view --web can't open a browser; otherwise the URL it opens is
 #                         appended to S["browsed"] (opening one isn't a write)
+# roadmap.sh access's queries (Access…) run through gql.py too. They read S["viewer"] (default o),
+# S["permission"] (the viewer's on the repo: ADMIN, the default, to READ, or null) and
+# S["project_write"] (default true). S["projects"]: "none" when the viewer can see no Project
+# (a private board), "scope" when the token lacks the project scope, "refused" when GitHub refuses the
+# lookup for a rate limit; unset, the repo's Project shows.
 import json, os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True   # no __pycache__ in the checkout
@@ -245,13 +250,25 @@ def facts_query():
         if "--paginate" not in args or not pi or not pi["hasNextPage"]: break
         variables["endCursor"] = pi["endCursor"]
 
+SCOPE_ERR = ("error: your authentication token is missing required scopes [read:project]\n"
+             "To request it, run:  gh auth refresh -s read:project\n")
 if args[:2] == ["repo", "view"]:
-    if "projectsV2" in args:
+    if "projectsV2" in args and S.get("projects") == "refused":
+        sys.stderr.write("HTTP 403: You have exceeded a secondary rate limit.\n"); sys.exit(1)
+    if "projectsV2" in args and S.get("projects") == "scope":
+        sys.stderr.write(SCOPE_ERR); sys.exit(1)
+    elif "projectsV2" in args and S.get("projects") == "none":
+        emit({"projectsV2": {"Nodes": []}})
+    elif "projectsV2" in args:
         emit({"projectsV2": {"Nodes": [{"closed": False, "title": "R Roadmap", "id": PID, "url": "https://github.com/users/o/projects/1", "number": 1,
                                          "resourcePath": "/users/o/projects/1"}]}})
     else:
         emit({"nameWithOwner": args[2] if len(args) > 2 and not args[2].startswith("-") else REPO})
 elif args[:2] == ["project", "view"]:
+    if S.get("projects") == "scope":
+        sys.stderr.write(SCOPE_ERR); sys.exit(1)
+    if S.get("projects") == "none":
+        sys.stderr.write(f"GraphQL: Could not resolve to a ProjectV2 with the number {args[2]}. (user.projectV2)\n"); sys.exit(1)
     url = f"https://github.com/users/{opt('--owner')}/projects/{args[2]}"
     if "--web" in args:
         if os.environ.get("STUB_NO_BROWSER"):
@@ -312,9 +329,15 @@ elif args[0] == "api":
     path = next(a for a in args[1:] if a.startswith("repos/") or a in ("graphql", "rate_limit"))
     method = opt("-X") or ("POST" if ("-f" in args or "-F" in args) and path != "graphql" else "GET")
     f = fields_kv("-f"); F = fields_kv("-F")
-    if path == "rate_limit":
+    if path == "rate_limit" and "-i" in args:
+        # gh api -i: the status line and headers, then the body. S["scopes"] is the token's scopes
+        # (null: a token that lists none, as a fine-grained one).
+        sc = S.get("scopes", "gist, project, read:org, repo")
+        sys.stdout.write("HTTP/2.0 200 OK\r\n" + (f"X-Oauth-Scopes: {sc}\r\n" if sc is not None else "") + "\r\n")
+        print(json.dumps({"resources": {}}))
+    elif path == "rate_limit":
         emit({"resources": {"graphql": {"remaining": 0, "limit": 5000, "reset": 0}, "core": {"remaining": 0, "limit": 5000, "reset": 0}}})
-    elif path == "graphql" and re.search(r"\bquery\s+(Facts\w*|Issues)\b", f.get("query", "")):
+    elif path == "graphql" and re.search(r"\bquery\s+(Facts\w*|Issues|Access\w*)\b", f.get("query", "")):
         facts_query()
     elif path == "graphql" and "id" in F:
         # plan's board query; gh --paginate applies --jq to each page in turn. GitHub fails the whole

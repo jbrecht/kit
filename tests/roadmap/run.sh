@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline tests for roadmap.sh apply, plan, claim, set, facts, issues, project and open against a stub gh
+# Offline tests for roadmap.sh apply, plan, claim, set, facts, issues, project, open and access against a stub gh
 # (stub/gh), and for kit-roadmap against a scratch Claude config. Each scenario checks its own output,
 # exit status, writes and end state; the run exits 1 if any scenario fails. One scenario reads skill
 # text instead: kit:roadmap's rate-limit rule, and that the skills that file through it load it.
@@ -2108,6 +2108,128 @@ done
 for s in bug-bash bug-hunt spec-audit spec-slice; do
   flat "$s" | grep -qF 'Load `kit:roadmap`' || problem "$s doesn't load kit:roadmap, so its rate-limit rule doesn't reach it"
 done
+
+# access_state JSON: the stub's state for access, the default board plus JSON's keys.
+access_state() { jq -c ". + $1" "$STUB_STATE" >"$STUB_STATE.new" && mv "$STUB_STATE.new" "$STUB_STATE"; }
+
+scenario "78 access: an admin who can write to the Project can do everything, and writes nothing (#239)"
+rsx access
+expect_rc 0
+expect_out <<'EOF'
+viewer=o
+repo=o/r ADMIN
+project=o/1 write
+can: comment on and file issues
+can: label issues, severity included, set their milestone, and close or reopen them
+can: push a branch and open a pull request from it, and create labels and milestones
+can: change rulesets and branch protection
+can: claim issues and set Status and Priority on the Project
+EOF
+expect_writes </dev/null
+expect_state '.queries' '["Access","AccessProject"]'
+
+scenario "79 access: an outsider on a public repo with a private board can only comment and file (#239)"
+access_state '{"viewer":"someone","permission":"READ","projects":"none"}'
+rsx access
+expect_rc 0
+expect_out <<'EOF'
+viewer=someone
+repo=o/r READ
+project=none you can see
+can: comment on and file issues
+cannot: label issues, severity included, set their milestone, or close or reopen them (needs TRIAGE)
+cannot: push a branch or open a pull request from it, or create labels and milestones (needs WRITE)
+cannot: change rulesets or branch protection (needs ADMIN)
+cannot: claim issues or set Status and Priority (no Project you can see)
+EOF
+expect_writes </dev/null
+# The same, with ROADMAP_PROJECT naming a board the viewer can't see.
+ROADMAP_PROJECT=o/1 rsx access
+expect_rc 0
+grep -qx 'project=none you can see' <<<"$OUT" || problem "with ROADMAP_PROJECT: $(sed -n 3p <<<"$OUT")"
+
+scenario "80 access: a triager on a read-only board, and a writer whose token lacks the project scope (#239)"
+access_state '{"permission":"TRIAGE","project_write":false}'
+rsx access
+expect_rc 0
+expect_out <<'EOF'
+viewer=o
+repo=o/r TRIAGE
+project=o/1 read
+can: comment on and file issues
+can: label issues, severity included, set their milestone, and close or reopen them
+cannot: push a branch or open a pull request from it, or create labels and milestones (needs WRITE)
+cannot: change rulesets or branch protection (needs ADMIN)
+cannot: claim issues or set Status and Priority (the Project is read-only to you)
+EOF
+reset
+access_state '{"permission":"WRITE","projects":"scope"}'
+rsx access
+expect_rc 0
+expect_out <<'EOF'
+viewer=o
+repo=o/r WRITE
+project=unknown: gh repo failed: error: your authentication token is missing required scopes [read:project]
+can: comment on and file issues
+can: label issues, severity included, set their milestone, and close or reopen them
+can: push a branch and open a pull request from it, and create labels and milestones
+cannot: change rulesets or branch protection (needs ADMIN)
+cannot: claim issues or set Status and Priority (couldn't tell: see project=)
+EOF
+expect_writes </dev/null
+# No permission at all reads as NONE, and access takes no arguments.
+reset
+access_state '{"permission":null}'
+rsx access
+grep -qx 'repo=o/r NONE' <<<"$OUT" || problem "null permission: $(sed -n 2p <<<"$OUT")"
+grep -qx 'cannot: comment on or file issues (needs READ)' <<<"$OUT" || problem "null permission says it can comment"
+rsx access extra
+expect_rc 1
+expect_out <<<'roadmap.sh: usage: roadmap.sh access'
+
+scenario "81 access: a token without the project scope reads as read-only; MAINTAIN can't change rulesets (#239)"
+access_state '{"permission":"MAINTAIN","scopes":"gist, read:org, read:project, repo"}'
+rsx access
+expect_rc 0
+expect_out <<'EOF'
+viewer=o
+repo=o/r MAINTAIN
+project=o/1 read (your token has no project scope)
+can: comment on and file issues
+can: label issues, severity included, set their milestone, and close or reopen them
+can: push a branch and open a pull request from it, and create labels and milestones
+cannot: change rulesets or branch protection (needs ADMIN)
+cannot: claim issues or set Status and Priority (your token has no project scope: gh auth refresh -s project adds it)
+EOF
+# A token that lists no scopes goes by the board's answer; so does ROADMAP_PROJECT naming a board it can see.
+reset
+access_state '{"scopes":null}'
+ROADMAP_PROJECT=o/1 rsx access
+expect_rc 0
+grep -qx 'project=o/1 write' <<<"$OUT" || problem "no scopes listed, ROADMAP_PROJECT: $(sed -n 3p <<<"$OUT")"
+expect_writes </dev/null
+
+scenario "82 access passes on a refusal while it looks for the Project, and exits non-zero (#239)"
+access_state '{"projects":"refused"}'
+rsx access
+expect_rc 1
+grep -qx 'roadmap.sh: gh repo failed: HTTP 403: You have exceeded a secondary rate limit.' <<<"$OUT" || problem "no refusal line: $OUT"
+grep -qx 'roadmap.sh: GitHub looks to be refusing calls. Stop writing, and check again in a few minutes with: roadmap.sh limit' <<<"$OUT" || problem "no stop-writing line: $OUT"
+grep -q '^viewer=\|^can' <<<"$OUT" && problem "printed what it can do after a refusal"
+expect_writes </dev/null
+# The same when GitHub refuses the query that reads whether the board is writable.
+reset
+STUB_FAIL_QUERY=AccessProject:1 rsx access
+expect_rc 1
+grep -qx 'roadmap.sh: GitHub looks to be refusing calls. Stop writing, and check again in a few minutes with: roadmap.sh limit' <<<"$OUT" || problem "AccessProject refused: no stop-writing line: $OUT"
+grep -q '^project=\|^can' <<<"$OUT" && problem "AccessProject refused: printed what it can do"
+expect_writes </dev/null
+
+scenario "83 project says a board you can't see isn't one you can see (#239)"
+access_state '{"projects":"none"}'
+rsx project
+expect_rc 1
+expect_out <<<'roadmap.sh: no Project linked to o/r that you can see (see references/setup.md)'
 
 finish
 echo
