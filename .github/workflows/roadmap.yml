@@ -5,6 +5,11 @@ on:
     branches: [main]
     paths:
       - plugins/kit/skills/roadmap/scripts/**
+      - plugins/kit/skills/roadmap/SKILL.md
+      - plugins/kit/skills/bug-bash/SKILL.md
+      - plugins/kit/skills/bug-hunt/SKILL.md
+      - plugins/kit/skills/spec-audit/SKILL.md
+      - plugins/kit/skills/spec-slice/SKILL.md
       - tests/roadmap/**
       - .github/workflows/roadmap.yml
 

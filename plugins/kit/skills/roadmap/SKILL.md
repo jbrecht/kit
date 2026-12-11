@@ -271,7 +271,11 @@ repos' sessions included, for up to an hour. A bulk filing once locked every ses
 
 - **Pace every write.** Wait at least a second between GitHub writes: creating or editing an
   issue, comments, labels, milestones, Project item adds and field sets, blocked-by and
-  sub-issue links. Never run writes in parallel or in a tight loop.
+  sub-issue links. Never run writes in parallel or in a tight loop. Each GitHub write goes in a
+  Bash call of its own, sent in a message of its own once the previous call has returned, never
+  as parallel tool calls in one message: those go out together, however independent they look.
+  A `roadmap.sh` call that names several issues (`set`, `claim`, `apply`) paces its own writes
+  and counts as one.
 - **Use REST where you can.** Issues, comments, closing, sub-issues and blocked-by links all
   work through `gh api repos/…`. Only Project fields (Priority, Status) need GraphQL, which is
   the scarcer budget.
