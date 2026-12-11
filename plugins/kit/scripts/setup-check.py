@@ -183,17 +183,18 @@ QUERY_KIT = """query SetupKit {
 
 # ---------------------------------------------------------------- output
 
-ESCAPE = re.compile("[\ud800-\udfff\x00-\x1f\x7f-\x9f  ​-‏‪-‮⁦-⁩﻿]")
+ESCAPE = re.compile("[\ud800-\udfff\x00-\x1f\x7f-\x9f\xad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\U000e0000-\U000e007f]")
 
 
 def clean(s, cap=160):
-    """One line of data: control, zero-width and bidirectional characters escaped, length capped."""
+    """One line of data: control, zero-width, bidirectional and other invisible characters escaped, length capped."""
     s = ESCAPE.sub(lambda m: "<U+%04X>" % ord(m.group()), str(s))
     return s if len(s) <= cap else s[:cap] + "…"
 
 
 def q(s, cap=120):
-    return '"' + clean(s, cap) + '"'
+    """A JSON string, as the machine lines' fields are, so a quote in the text can't end the field early."""
+    return json.dumps(clean(s, cap), ensure_ascii=False)
 
 
 # ---------------------------------------------------------------- processes
@@ -1137,7 +1138,7 @@ class Check:
         err = r.stderr.decode("utf-8", "replace").strip()
         if r.returncode == 2 or r.returncode == 127:
             msg = err.splitlines()[0] if err else "config error"
-            self.set("SF-CONFIG", "drifted", clean(msg if msg.startswith("spec.py") else "spec.py: " + msg, 120))
+            self.set("SF-CONFIG", "drifted", q(msg if msg.startswith("spec.py") else "spec.py: " + msg, 120))
             self.set("SF-SPEC", "unchecked", "the config doesn't load")
             return
         if "SF-CONFIG" not in self.res:
@@ -1154,8 +1155,8 @@ class Check:
         if r.returncode == 0:
             self.set("SF-SPEC", "done", "spec.py lint: " + clean(summary.replace("lint: ", ""), 100))
         else:
-            first = "; ".join(clean(x, 80) for x in out[:-1][:3])
-            self.set("SF-SPEC", "drifted", "spec.py lint: %s%s" % (clean(summary.replace("lint: ", ""), 80),
+            first = "; ".join(q(x, 80) for x in out[:-1][:3])
+            self.set("SF-SPEC", "drifted", "spec.py lint: %s%s" % (q(summary.replace("lint: ", ""), 80),
                                                                    (": " + first) if first else ""))
 
     def check_workflow(self, text, why, cfg):
@@ -1409,8 +1410,8 @@ class Check:
         elif any_src:
             self.set("SF-PROTECT-SPEC", "drifted", "Spec required from any source by %s: require GitHub Actions" % where(any_src))
         else:
-            self.set("SF-PROTECT-SPEC", "missing", "nothing requires the Spec check on %s" % clean(self.rq(
-                "repository", "defaultBranchRef", "name") or "the default branch", 40))
+            self.set("SF-PROTECT-SPEC", "missing", "nothing requires the Spec check on %s" % (
+                q(name, 40) if (name := self.rq("repository", "defaultBranchRef", "name")) else "the default branch"))
         # UPTODATE
         if strict:
             self.set("SF-PROTECT-UPTODATE", "done", "branches must be up to date (%s)" % where(strict))
@@ -1950,13 +1951,14 @@ class Check:
              if self.owner else "no local base")
         gh_oid = self.rq("repository", "defaultBranchRef", "target", "oid")
         gh_name = self.rq("repository", "defaultBranchRef", "name")
+        gh_name = clean(gh_name, 40) if isinstance(gh_name, str) and self.branch_ok(gh_name) else q(gh_name, 40)
         line = "base: " + clean(base, 140)
         if gh_oid and gh_oid != self.base_oid:
-            line += "; GitHub's %s is %s: fetch, or check what rewrote the local ref" % (clean(gh_name, 40), gh_oid[:7])
+            line += "; GitHub's %s is %s: fetch, or check what rewrote the local ref" % (gh_name, gh_oid[:7])
             if self.git("cat-file", "-e", gh_oid + "^{commit}").returncode != 0:
                 line += " (that commit isn't here: does origin point elsewhere?)"
         elif gh_oid:
-            line += "; GitHub's %s is the same commit" % clean(gh_name, 40)
+            line += "; GitHub's %s is the same commit" % gh_name
         p(line)
         p("HEAD: %s%s" % ((self.head or "none")[:7], ", the base" if self.head and self.head == self.base_oid
                           else ": file checks read this checkout"))
