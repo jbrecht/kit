@@ -2,6 +2,7 @@ query SetupRepo($owner: String!, $name: String!, $projectOwner: String!, $projec
   repository(owner: $owner, name: $name) {
     nameWithOwner
     viewerPermission
+    visibility
     defaultBranchRef {
       name
       target { oid }
@@ -51,6 +52,7 @@ query SetupRepo($owner: String!, $name: String!, $projectOwner: String!, $projec
     owners3: object(expression: "HEAD:docs/CODEOWNERS") { ...B }
     specJson: object(expression: "HEAD:.spec.json") { ...B }
     workflow: object(expression: "HEAD:.github/workflows/spec.yml") { ...B }
+    workflows: object(expression: "HEAD:.github/workflows") { ... on Tree { entries { name mode object { ...B } } } }
     doIssue: object(expression: "HEAD:.claude/kit/skills/do-issue.md") { ...B }
     claudeMd: object(expression: "HEAD:CLAUDE.md") { ...B }
   }

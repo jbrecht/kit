@@ -36,6 +36,7 @@ REC = os.path.join(HERE, "recorded")
 RULESETS = os.path.join(KIT, "plugins", "kit", "scripts", "rulesets")
 SHA = "5cc908031b624f8f00a04e2e0736aeb8c325be0c"     # v1.10.1's commit, as recorded/kit.json has it
 OWNER, NAME = "octo", "widgets"
+POLICIES = "repos/%s/%s/actions/policies" % (OWNER, NAME)
 PROJECT = "https://github.com/users/octo/projects/7"
 
 spec = importlib.util.spec_from_file_location("setup_check", SCRIPT)
@@ -81,6 +82,11 @@ def flow_workflow(cite=False, checkout=None):
     if checkout:
         text = re.sub(r"actions/checkout@[0-9a-f]{40}", "actions/checkout@" + checkout, text)
     return text
+
+
+def flow_owned_workflow():
+    """spec-flow.md's Code owned workflow, as kit:setup writes it."""
+    return "\n".join(sc.fenced_block(read(FLOW), "name: Code owned")) + "\n"
 
 
 def flow_codeowners(owner="@octo", setup=True):
@@ -133,6 +139,7 @@ def done_files():
         ".claude/kit/skills/do-issue.md": SWITCH,
         ".github/CODEOWNERS": flow_codeowners(),
         ".github/workflows/spec.yml": flow_workflow(),
+        ".github/workflows/code-owned.yml": flow_owned_workflow(),
         ".spec.json": json.dumps({"spec": "docs/spec", "changes": "docs/changes"}) + "\n",
         "CLAUDE.md": CLAUDE_MD,
         "docs/spec/open-questions.md": "# Open questions (OQ)\n\n### OQ-1: Do widgets come in blue?\n",
@@ -200,6 +207,20 @@ class Repo:
         self.state = {"graphql": {"SetupRepo": {"rc": 0, "stdout": self.repo_response()},
                                   "SetupKit": {"rc": 0, "stdout": load("kit.json")}},
                       "get": {}}
+        self.set_policies(dict(ruleset_file("code-owned-policy"), id=101))
+
+    def set_policies(self, *policies):
+        """The repo's Actions policies as GitHub serves them (a live read, 2026-12-11): the list without conditions
+        or rules, each policy in full from its own path."""
+        get = self.state["get"]
+        for k in [k for k in get if k.startswith(POLICIES)]:
+            del get[k]
+        listed = [{k: v for k, v in p.items() if k not in ("conditions", "rules")} for p in policies]
+        for p in listed:
+            p.update(target="actions", source_type="Repository", source="%s/%s" % (OWNER, NAME))
+        get[POLICIES + "?per_page=100"] = {"rc": 0, "stdout": {"total_count": len(listed), "policies": listed}}
+        for p in policies:
+            get["%s/%d" % (POLICIES, p["id"])] = {"rc": 0, "stdout": p}
 
     def git(self, *args):
         env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
@@ -236,6 +257,25 @@ class Repo:
             size = int(header.split()[2])
             text, out = out[:size], out[size + 1:]
             repo[k] = {"byteSize": size, "isTruncated": False, "text": text.decode()}
+        # The workflows folder as a Tree, entries and modes as GitHub gives them (a live read, 2026-12-10).
+        tree = self.git("ls-tree", "-z", "HEAD", ".github/workflows/").split("\0")
+        entries = []
+        for entry in filter(None, tree):
+            meta, path = entry.split("\t", 1)
+            mode, kind, oid = meta.split()
+            blob = {}
+            if kind == "blob":
+                data = subprocess.run(["git", "-C", self.top, "cat-file", "blob", oid], capture_output=True,
+                                      check=True).stdout      # bytes: text mode would turn a CR into a new line
+                blob = {"byteSize": len(data), "isTruncated": False, "text": data.decode()}
+            entries.append({"name": path.rsplit("/", 1)[1], "mode": int(mode, 8), "object": blob})
+        repo["workflows"] = {"entries": entries} if entries else None
+        # Code owner review as kit's ruleset file has it now, with the Code owned check.
+        for rs in repo["rulesets"]["nodes"]:
+            if rs["name"] == "Code owner review":
+                rs["rules"]["nodes"].append({"type": "REQUIRED_STATUS_CHECKS", "parameters": {
+                    "strictRequiredStatusChecksPolicy": False,
+                    "requiredStatusChecks": [{"context": "Code owned", "integrationId": 15368}]}})
         return r
 
     @property
@@ -330,8 +370,10 @@ class Statuses(Base):
             want = "judge" if cid in want_judge else "skipped" if cid == "SF-EXT" else "done"
             self.assertEqual(r.st(cid), want, "%s: %s\n%s" % (cid, r.ev(cid), r.out))
         self.assertEqual(r.rc, 0, r.out + r.err)
-        self.assertEqual([c.get("graphql") for c in r.calls], ["SetupRepo", "SetupKit"], r.calls)   # no REST read
-        self.assertIn("2 GitHub calls, all reads", r.out)
+        # The two queries, and in a public repo its Actions policies: the list, then each active one.
+        self.assertEqual([c.get("graphql") or c.get("get") for c in r.calls],
+                         ["SetupRepo", "SetupKit", POLICIES + "?per_page=100", POLICIES + "/101"], r.calls)
+        self.assertIn("4 GitHub calls, all reads", r.out)
         self.assertNotIn("KIT_DEPLOY_KEY", r.ev("SF-WORKFLOW"))
         self.assertIn("; GitHub's main is the same commit\n", r.out)   # kit:setup writes to GitHub only after this line
         self.assertIn("the running kit's copy, not the installed kit's", r.ev("SF-WORKFLOW"))  # the install is /nowhere
@@ -517,6 +559,8 @@ class Statuses(Base):
                                          "<!-- spec-generated: npm run gen -->\nx\n<!-- /spec-generated -->\n")
         repo = self.repo(files=files)
         r = repo.run()
+        # Code owned is required (Code owner review), but it isn't the job that regenerates the blocks.
+        self.assertIn("Code owned", json.dumps(repo.gh_repo["rulesets"]["nodes"][0]))
         self.assertEqual(r.st("SF-GENERATED"), "missing", r.ev("SF-GENERATED") + r.out)
         repo.gh_repo["rulesets"]["nodes"][1]["rules"]["nodes"][0]["parameters"]["requiredStatusChecks"].append(
             {"context": "Regenerate", "integrationId": 15368})
@@ -584,14 +628,14 @@ class Statuses(Base):
         r = repo.run()
         self.clean(r)
         self.assertEqual(r.st("SF-PROTECT-SPEC"), "done", r.ev("SF-PROTECT-SPEC"))     # rulesets are visible
-        for cid in ("SF-PROTECT-BYPASS", "SF-PROTECT-CODEOWNER", "SF-PROTECT-FIT"):
+        for cid in ("SF-PROTECT-BYPASS", "SF-PROTECT-CODEOWNER", "SF-PROTECT-OWNED", "SF-PROTECT-FIT"):
             self.assertEqual(r.st(cid), "unchecked", "%s: %s" % (cid, r.ev(cid)))
         self.assertEqual(r.rc, 1)
         # With no ruleset, classic protection may still be there, hidden: nothing reads as missing.
         repo.gh_repo["rulesets"]["nodes"] = []
         r = repo.run()
         for cid in ("SF-PROTECT-SPEC", "SF-PROTECT-UPTODATE", "SF-PROTECT-HISTORY", "SF-PROTECT-BYPASS",
-                    "SF-PROTECT-CODEOWNER"):
+                    "SF-PROTECT-CODEOWNER", "SF-PROTECT-OWNED"):
             self.assertEqual(r.st(cid), "unchecked", "%s: %s" % (cid, r.ev(cid)))
         self.assertIn("hidden from you", r.ev("SF-PROTECT-SPEC"))
 
@@ -682,7 +726,19 @@ class Statuses(Base):
         r = repo.run()
         self.assertEqual(r.st("SF-PROTECT-CODEOWNER"), "done")
         self.assertIn("asks nothing of PRs opened under their account", r.ev("SF-PROTECT-CODEOWNER"))
-        self.assertIn("release-engineer", r.ev("SF-PROTECT-CODEOWNER"))
+        self.assertIn("the Code owned check makes those need a bypass", r.ev("SF-PROTECT-CODEOWNER"))
+        # Without Code owned, what checks those: release-engineer's flag only where the default branch has the switch.
+        owner_rules = repo.gh_repo["rulesets"]["nodes"][0]["rules"]["nodes"]
+        del owner_rules[1:]
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "missing", r.ev("SF-PROTECT-OWNED"))
+        self.assertIn("release-engineer's flag at the ship gate is the only check on those", r.ev("SF-PROTECT-CODEOWNER"))
+        self.assertIn("until Code owned is in force (SF-OWNED-WORKFLOW, SF-OWNED-POLICY, SF-PROTECT-OWNED)",
+                      r.ev("SF-PROTECT-CODEOWNER"))
+        repo.gh_repo["doIssue"] = None
+        r = repo.run()
+        self.assertIn("nothing checks those until Code owned is in force", r.ev("SF-PROTECT-CODEOWNER"))
+        self.assertNotIn("release-engineer", r.ev("SF-PROTECT-CODEOWNER"))
         repo.gh_repo["defaultBranchRef"]["branchProtectionRule"] = classic()
         r = repo.run()
         self.assertEqual(r.st("SF-PROTECT-CODEOWNER"), "done", r.ev("SF-PROTECT-CODEOWNER"))
@@ -839,7 +895,8 @@ class Statuses(Base):
         r = repo.run()
         self.clean(r)
         self.assertEqual(r.st("SF-PROTECT-SPEC"), "done", r.out)
-        for cid in ("SF-PROTECT-BYPASS", "SF-PROTECT-CODEOWNER", "SF-PROTECT-HISTORY", "SF-PROTECT-FIT", "SF-GENERATED"):
+        for cid in ("SF-PROTECT-BYPASS", "SF-PROTECT-CODEOWNER", "SF-PROTECT-OWNED", "SF-PROTECT-HISTORY", "SF-PROTECT-FIT",
+                    "SF-GENERATED"):
             self.assertEqual(r.st(cid), "unchecked", "%s: %s" % (cid, r.ev(cid)))
         self.assertEqual(r.st("SF-LABEL"), "missing", r.ev("SF-LABEL"))      # opt-out not honored
         g["rulesets"]["nodes"] = []
@@ -1067,7 +1124,15 @@ class Rulesets(Base):
     """The rulesets kit:setup POSTs as they are: spec-flow.md's two, and a history-only one for a repo without CI."""
 
     def test_the_files_say_what_spec_flow_says(self):
-        self.assertEqual(sorted(os.listdir(RULESETS)), ["branch-history.json", "code-owner-review.json", "spec-gate.json"])
+        self.assertEqual(sorted(os.listdir(RULESETS)), ["branch-history.json", "code-owned-policy.json",
+                                                        "code-owner-review.json", "spec-gate.json"])
+        # The Actions policy that lets Code owned start in a public repo: that event, for that workflow, nothing else.
+        pol = ruleset_file("code-owned-policy")
+        self.assertEqual(sorted(pol), ["conditions", "enforcement", "name", "rules"])
+        self.assertEqual(pol["enforcement"], "active")
+        self.assertEqual(pol["conditions"], {"workflow_path": {"include": [sc.OWNED_WORKFLOW], "exclude": []}})
+        self.assertEqual(pol["rules"], [{"type": "restrict_action_events",
+                                         "parameters": {"allowed_events": ["pull_request_target"]}}])
         for name in ("spec-gate", "code-owner-review", "branch-history"):
             rs = ruleset_file(name)
             self.assertEqual((rs["enforcement"], rs["target"]), ("active", "branch"), name)
@@ -1081,10 +1146,17 @@ class Rulesets(Base):
         owner = ruleset_file("code-owner-review")
         self.assertEqual(owner["bypass_actors"], [{"actor_id": sc.ADMIN_ROLE, "actor_type": "RepositoryRole",
                                                    "bypass_mode": "pull_request"}])
-        self.assertEqual([r["type"] for r in owner["rules"]], ["pull_request"])
+        self.assertEqual([r["type"] for r in owner["rules"]], ["pull_request", "required_status_checks"])
         pr = owner["rules"][0]["parameters"]
         self.assertEqual((pr["require_code_owner_review"], pr["required_approving_review_count"],
                           pr["require_last_push_approval"], pr["dismiss_stale_reviews_on_push"]), (True, 0, False, True))
+        # Code owned sits here, where the admin bypass reaches it, never in Spec gate, whose Spec no bypass skips.
+        owned = owner["rules"][1]["parameters"]
+        self.assertEqual(owned["required_status_checks"], [{"context": "Code owned", "integration_id": sc.ACTIONS_APP}])
+        self.assertIs(owned["strict_required_status_checks_policy"], False)
+        self.assertIs(owned["do_not_enforce_on_create"], False)
+        self.assertNotIn("Code owned", json.dumps(gate))
+        self.assertNotIn("Code owned", json.dumps(ruleset_file("branch-history")))
         hist = ruleset_file("branch-history")
         self.assertEqual(hist["bypass_actors"], [])
         self.assertEqual([r["type"] for r in hist["rules"]], ["non_fast_forward", "deletion"])
@@ -1305,7 +1377,7 @@ class OptOuts(Base):
         # --fast hides what's done, but shows an honored opt-out, marked as read from the local base.
         self.assertEqual(r.st("SF-WORKFLOW"), "skipped", r.out)
         self.assertTrue(r.ev("SF-WORKFLOW").endswith("; unverified, local base"), r.out)
-        self.assertIn("summary: 8 done, 1 skipped", r.out)
+        self.assertIn("summary: 9 done, 1 skipped", r.out)
         self.assertEqual(r.calls, [])
 
     def test_moved_base(self):
@@ -1575,7 +1647,7 @@ class Fast(Base):
         self.clean(r)
         self.assertEqual(r.calls, [])
         self.assertEqual(r.rc, 0, r.out)
-        self.assertIn("summary: 9 done", r.out)
+        self.assertIn("summary: 10 done", r.out)
         r = repo.run("--fast", gh=False)
         self.clean(r)
         self.assertEqual(r.rc, 0, r.out + r.err)
@@ -1588,7 +1660,7 @@ class Fast(Base):
         self.assertEqual([ln.split()[0] for ln in lines], ["SF-WORKFLOW"], r.out)
         self.assertEqual(r.rc, 1)
         self.assertEqual(set(sc.FAST), {"KIT-SETTINGS", "KIT-RELEASE", "RM-CLAUDE", "SF-CONFIG", "SF-SPEC", "SF-SWITCH",
-                                        "SF-TARGETS", "SF-WORKFLOW", "SF-CODEOWNERS"})
+                                        "SF-TARGETS", "SF-WORKFLOW", "SF-OWNED-WORKFLOW", "SF-CODEOWNERS"})
 
 
 MACHINE_STUB = r'''import json, os, sys
@@ -1812,6 +1884,32 @@ class Units(unittest.TestCase):
         self.assertGreaterEqual(len(paths), 5)
         self.assertIn("/.spec.json", paths)
         self.assertIn("/.claude/kit/skills/do-issue.md", paths)
+        # The Code owned workflow: on pull_request_target, so it must never touch the PR's code (spec-flow › Fork PRs).
+        owned = sc.fenced_block(text, "name: Code owned")
+        self.assertIsNotNone(owned)
+        body = "\n".join(owned)
+        self.assertIn("\n  pull_request_target:\n    branches: [main]\n", body)
+        self.assertNotRegex(body, r"\bpull_request:")
+        top = [ln for ln in owned if re.match(r"^\S", ln)]
+        self.assertEqual(top, ["name: Code owned", "on:", "permissions:", "jobs:"])
+        perms = owned[owned.index("permissions:") + 1:owned.index("jobs:")]
+        self.assertEqual([ln for ln in perms if ln.strip()], ["  pull-requests: read"])
+        for word in ("checkout", "secrets.", "if:", "paths:", "concurrency", "continue-on-error", "cache", "artifact",
+                     "environment:", "uses:", "github.event.pull_request.title", "head.ref"):
+            self.assertNotIn(word, body)
+        self.assertEqual(len([ln for ln in owned if re.match(r"^\s+- name: ", ln)]), 1)      # one step, one run:
+        script = owned_script()
+        self.assertNotIn("${{", script)                    # event values reach the shell only through env:
+        self.assertNotIn("#", script)                      # norm_workflow would strip it as a comment
+        self.assertTrue(script.startswith("set -euo pipefail\necho \"::stop-commands::"), script[:80])
+        env = re.findall(r"^\s+([A-Z_]+): \$\{\{ (.*) \}\}$", body, re.M)
+        self.assertEqual(env, [("GH_TOKEN", "github.token"), ("REPO", "github.repository"),
+                               ("PR", "github.event.pull_request.number"), ("HEAD", "github.event.pull_request.head.sha"),
+                               ("BASE", "github.event.pull_request.base.ref"),
+                               ("DEFAULT", "github.event.repository.default_branch")])
+        # Its list is spec-flow's CODEOWNERS list, plus the other places GitHub looks for CODEOWNERS.
+        listed = json.loads(re.search(r"^owned='(\[.*\])'$", script, re.M).group(1))
+        self.assertEqual(sorted(listed), sorted([p.strip("/") for p in paths] + ["CODEOWNERS", "docs/CODEOWNERS"]))
 
     def test_queries_pinned(self):
         for name, text in (("SetupRepo", sc.QUERY_REPO), ("SetupKit", sc.QUERY_KIT)):
@@ -1895,7 +1993,10 @@ class Units(unittest.TestCase):
         for name in ("spec-gate", "code-owner-review", "branch-history"):
             self.assertIn("`gh api --method POST repos/<owner>/<repo>/rulesets --input "
                           "${CLAUDE_PLUGIN_ROOT}/scripts/rulesets/%s.json`" % name, skill)
-        for words in ("Never PUT, PATCH or DELETE a ruleset or branch protection",
+        self.assertIn("`gh api --method POST repos/<owner>/<repo>/actions/policies --input "
+                      "${CLAUDE_PLUGIN_ROOT}/scripts/rulesets/code-owned-policy.json`, only when `SF-OWNED-POLICY` "
+                      "reads missing and `SF-OWNED-WORKFLOW` done", skill)
+        for words in ("Never PUT, PATCH or DELETE a ruleset, an Actions policy or branch protection",
                       "Make only the writes the approval listed",
                       "Propose a fix only for a line that reads missing or drifted",
                       "propose nothing and write nothing",
@@ -1905,7 +2006,13 @@ class Units(unittest.TestCase):
                       "never the person running this by default",
                       "Never merge it",
                       "the admin merges it with the bypass, through the PR",
-                      "When its author is the paths' only code owner",
+                      "Until then, when its author is the paths' only code owner",
+                      "Once `Code owned` is required too (`SF-PROTECT-OWNED` done), that check fails every such PR, "
+                      "whoever opened it",
+                      "code-owner-review.json`, last, only when `SF-OWNED-WORKFLOW` reads done and `SF-OWNED-POLICY` "
+                      "done or skipped in the full check",
+                      "**`Code owned` on an existing *Code owner review***",
+                      "the workflows, `spec.yml` and `code-owned.yml`",
                       "GitHub asks for nothing: the merge box is green with no bypass to choose",
                       "they run `gh pr merge <PR number> --match-head-commit <the commit they read>`, with `--admin` "
                       "for the bypass and `--merge`, `--squash` or `--rebase` for the repo's merge method, in their "
@@ -1936,8 +2043,588 @@ class Units(unittest.TestCase):
         self.assertEqual(items, [str(i) for i in range(1, 11)])
         for words in ("`gate --base` stops when the base has no config", "the label and a `No spec impact: <reason>` line",
                       "Require `Spec` only once the workflow is on the base", "Code-owner review last",
-                      "New protection before old protection goes", "before the workflow's PR opens"):
+                      "New protection before old protection goes", "before the workflow's PR opens",
+                      "The `Code owned` workflow is on the base before the ruleset that requires its check"):
             self.assertIn(words, text[start:])
+
+
+class CodeOwned(Base):
+    """SF-OWNED-WORKFLOW and SF-PROTECT-OWNED: the Code owned workflow, and the ruleset that requires its check."""
+
+    def test_workflow_statuses(self):
+        files = done_files()
+        del files[".github/workflows/code-owned.yml"]
+        for args in ((), ("--fast",)):
+            r = self.repo(files=files).run(*args)
+            self.clean(r)
+            self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "missing", r.out)
+        for change, word in ((lambda t: t.replace("    types:", "    paths: ['.github/**']\n    types:"), "paths:"),
+                             (lambda t: t.replace("    runs-on:", "    if: false\n    runs-on:"), "if: false"),
+                             (lambda t: t.replace("pull-requests: read", "pull-requests: write"), "write")):
+            files = dict(done_files(), **{".github/workflows/code-owned.yml": change(flow_owned_workflow())})
+            for args in ((), ("--fast",)):
+                r = self.repo(files=files).run(*args)
+                self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+                self.assertIn(word, r.ev("SF-OWNED-WORKFLOW"))
+        # Another workflow with a job of that name could report the check.
+        forger = "name: Lint\non: pull_request\njobs:\n  x:\n    name: 'Code owned'  # ok\n    runs-on: ubuntu-latest\n"
+        r = self.repo(files=dict(done_files(), **{".github/workflows/lint.yml": forger})).run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+        self.assertIn("lint.yml", r.ev("SF-OWNED-WORKFLOW"))
+        # A step of that name reports nothing; nor does the Spec workflow.
+        step = "name: Lint\non: pull_request\njobs:\n  x:\n    steps:\n      - name: Code owned\n"
+        r = self.repo(files=dict(done_files(), **{".github/workflows/lint.yml": step})).run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "done", r.out)
+
+    def test_workflow_read_where_it_runs(self):
+        # pull_request_target runs the default branch's copy: the full check reads GitHub's, --fast the checkout's.
+        weak = flow_owned_workflow().replace("    runs-on:", "    continue-on-error: true\n    runs-on:")
+        repo = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": weak}),
+                         worktree={".github/workflows/code-owned.yml": flow_owned_workflow()})
+        r = repo.run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+        self.assertIn("GitHub's default branch's", r.ev("SF-OWNED-WORKFLOW"))
+        self.assertEqual(repo.run("--fast").st("SF-OWNED-WORKFLOW"), "absent")     # done: --fast prints nothing
+        repo = self.repo(worktree={".github/workflows/code-owned.yml": weak})
+        self.assertEqual(repo.run().st("SF-OWNED-WORKFLOW"), "done")
+        r = repo.run("--fast")
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+        self.assertIn("this checkout's", r.ev("SF-OWNED-WORKFLOW"))
+        # On GitHub, a link or a file it won't return whole isn't the workflow.
+        repo = self.repo()
+        for e in repo.gh_repo["workflows"]["entries"]:
+            if e["name"] == "code-owned.yml":
+                e["mode"] = 0o120000
+        r = repo.run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+        self.assertIn("not a regular file", r.ev("SF-OWNED-WORKFLOW"))
+        repo.gh_repo["workflows"] = None
+        self.assertEqual(repo.run().st("SF-OWNED-WORKFLOW"), "missing")
+        repo.state["graphql"]["SetupRepo"]["rc"] = 1
+        repo.state["graphql"]["SetupRepo"]["stdout"] = {"errors": [{"message": "boom"}]}
+        self.assertEqual(repo.run().st("SF-OWNED-WORKFLOW"), "unchecked")
+
+    def test_workflow_link_in_the_checkout(self):
+        repo = self.repo()
+        os.remove(os.path.join(repo.top, ".github/workflows/code-owned.yml"))
+        os.symlink("spec.yml", os.path.join(repo.top, ".github/workflows/code-owned.yml"))
+        r = repo.run("--fast")
+        self.clean(r)
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+        self.assertIn("symbolic link", r.ev("SF-OWNED-WORKFLOW"))
+
+    def test_text_after_a_hash_isnt_a_comment(self):
+        # Ending a jq line's open quote after a `#` runs what follows: the job then passes every PR. The check must see it.
+        poc = " #' ; echo '[]' ; exit 0 ; : '"
+        text = flow_owned_workflow()
+        line = next(ln for ln in text.splitlines() if "def is_owned:" in ln)
+        weak = text.replace(line, line + poc)
+        script = owned_script(weak)
+        res = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, env=dict(
+            CodeOwnedJob.job_env(self.tmp, [".github/workflows/evil.yml"])), timeout=60)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)        # the edit does defeat the job
+        for args in ((), ("--fast",)):
+            r = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": weak})).run(*args)
+            self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+            self.assertIn("exit 0", r.ev("SF-OWNED-WORKFLOW"))
+        # The Spec workflow's scripts too: there the same edit would pin an old release of kit.
+        spec = flow_workflow()
+        line = next(ln for ln in spec.splitlines() if "tag=$(jq -r" in ln)
+        r = self.repo(files=dict(done_files(), **{".github/workflows/spec.yml": spec.replace(line, line + poc)})).run()
+        self.assertEqual(r.st("SF-WORKFLOW"), "drifted", r.out)
+        self.assertIn("#'", r.ev("SF-WORKFLOW"))
+        # In code-owned.yml any added text counts, a comment outside its script too: the block has none.
+        r = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": text.replace(
+            "permissions:", "permissions:  # read only")})).run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+        # A comment outside a script still doesn't count, in the Spec workflow.
+        r = self.repo(files=dict(done_files(), **{".github/workflows/spec.yml": spec.replace(
+            "permissions:", "permissions:  # read only")})).run()
+        self.assertEqual(r.st("SF-WORKFLOW"), "done", r.ev("SF-WORKFLOW"))
+
+    def test_a_break_yaml_reads_but_lines_dont(self):
+        # After a CR, NEL or U+2028/9 YAML may start a new line, so `if: false` there skips the step, and the job passes.
+        step = "      - name: Fail on a code-owned path"
+        spec = flow_workflow()
+        spec_step = next(ln for ln in spec.splitlines() if ln.strip().startswith("- name:"))
+        for ch, name in (("\r", "CR"), ("\x85", "NEL"), ("\u2028", "U+2028"), ("\u2029", "U+2029")):
+            weak = flow_owned_workflow().replace(step, step + ch + "        if: false")
+            self.assertIn(ch, weak)
+            for args in ((), ("--fast",)):
+                r = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": weak})).run(*args)
+                self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+                self.assertIn(name, r.ev("SF-OWNED-WORKFLOW"))
+            r = self.repo(files=dict(done_files(), **{".github/workflows/spec.yml": spec.replace(
+                spec_step, spec_step + ch + "        if: false", 1)})).run()
+            self.assertEqual(r.st("SF-WORKFLOW"), "drifted", r.out)
+            self.assertIn(name, r.ev("SF-WORKFLOW"))
+            # A job named Code owned after one in another workflow is found too.
+            forger = "name: Lint\non: pull_request\njobs:\n  x:\n    runs-on: x" + ch + "    name: Code owned\n"
+            r = self.repo(files=dict(done_files(), **{".github/workflows/lint.yml": forger})).run()
+            self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+            self.assertIn("lint.yml", r.ev("SF-OWNED-WORKFLOW"))
+        # A file with CRLF line ends is still done.
+        crlf = {".github/workflows/code-owned.yml": flow_owned_workflow().replace("\n", "\r\n"),
+                ".github/workflows/spec.yml": flow_workflow().replace("\n", "\r\n")}
+        r = self.repo(files=dict(done_files(), **crlf)).run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "done", r.ev("SF-OWNED-WORKFLOW"))
+        self.assertEqual(r.st("SF-WORKFLOW"), "done", r.ev("SF-WORKFLOW"))
+
+    def test_fast_scans_the_checkouts_workflows(self):
+        forger = "name: Lint\non: pull_request\njobs:\n  x:\n    name: Code owned\n    runs-on: ubuntu-latest\n"
+        r = self.repo(worktree={".github/workflows/lint.yml": forger}).run("--fast")
+        self.clean(r)
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+        self.assertIn("lint.yml", r.ev("SF-OWNED-WORKFLOW"))
+        # A workflows folder that's a link isn't followed: the workflow reads as a link, and nothing under it is read.
+        files = {k: v for k, v in done_files().items() if not k.startswith(".github/workflows/")}
+        files["elsewhere/code-owned.yml"] = flow_owned_workflow()
+        files["elsewhere/lint.yml"] = forger
+        repo = self.repo(files=files)
+        os.symlink("../elsewhere", os.path.join(repo.top, ".github/workflows"))
+        r = repo.run("--fast")
+        self.clean(r)
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+        self.assertIn("symbolic link", r.ev("SF-OWNED-WORKFLOW"))
+        self.assertNotIn("lint.yml", r.ev("SF-OWNED-WORKFLOW"))
+
+    def test_github_errors_on_the_workflows(self):
+        repo = self.repo()
+        for e in repo.gh_repo["workflows"]["entries"]:
+            if e["name"] == "code-owned.yml":
+                e["object"]["isTruncated"] = True
+        r = repo.run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+        self.assertIn("can't be read whole", r.ev("SF-OWNED-WORKFLOW"))
+        repo = self.repo()
+        repo.gh_repo["workflows"] = None
+        repo.state["graphql"]["SetupRepo"]["stdout"]["errors"] = [{"type": "FORBIDDEN", "path": ["repository", "workflows"],
+                                                                   "message": "no"}]
+        r = repo.run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "unchecked", r.out)
+        self.assertIn("FORBIDDEN", r.ev("SF-OWNED-WORKFLOW"))
+
+    def test_note_and_opt_out_need_the_workflow(self):
+        # A drifted workflow (here one that skips the job, which passes a required check) protects nothing.
+        weak = flow_owned_workflow().replace("    runs-on:", "    if: false\n    runs-on:")
+        files = dict(done_files(), **{".github/workflows/code-owned.yml": weak,
+                                      ".github/CODEOWNERS": flow_codeowners(),
+                                      ".claude/kit/skills/setup.md": "## Not used\n- SF-OWNED-WORKFLOW: approvals merge here\n"})
+        r = self.repo(files=files).run()
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "done", r.ev("SF-PROTECT-OWNED"))
+        self.assertNotIn("Code owned check makes those need a bypass", r.ev("SF-PROTECT-CODEOWNER"))
+        self.assertIn("until Code owned is in force", r.ev("SF-PROTECT-CODEOWNER"))
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)          # its opt-out isn't honored
+        self.assertIn("opt-out stated but not honored: a Code owned workflow is there", r.ev("SF-OWNED-WORKFLOW"))
+        # With no workflow, but a ruleset still requiring the check, every PR waits: not honored either.
+        del files[".github/workflows/code-owned.yml"]
+        r = self.repo(files=files).run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "missing", r.out)
+        self.assertIn("a rule requires Code owned, which nothing would report", r.ev("SF-OWNED-WORKFLOW"))
+        # Stated first, SF-PROTECT-OWNED's own opt-out doesn't clear the way: a rule requiring it, from any source, stands.
+        both = dict(files, **{".claude/kit/skills/setup.md": "## Not used\n- SF-PROTECT-OWNED: x\n"
+                                                             "- SF-OWNED-WORKFLOW: approvals merge here\n"})
+        repo = self.repo(files=both)
+        self.owned_rule(repo)["integrationId"] = None
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "drifted", r.ev("SF-PROTECT-OWNED"))
+        self.assertIn("opt-out stated but not honored: a rule requires Code owned", r.ev("SF-PROTECT-OWNED"))
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "missing", r.out)
+        # Who requires it can't be read (a viewer who isn't an admin): not honored, and the evidence doesn't say a rule does.
+        repo = self.repo(files=files)
+        self.non_admin(repo)
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "unchecked", r.ev("SF-PROTECT-OWNED"))
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "missing", r.out)
+        self.assertIn("a rule may require Code owned (SF-PROTECT-OWNED is unchecked)", r.ev("SF-OWNED-WORKFLOW"))
+        # With neither, the opt-out counts, and the ruleset needn't require the check.
+        repo = self.repo(files=files)
+        del repo.gh_repo["rulesets"]["nodes"][0]["rules"]["nodes"][1]
+        r = repo.run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "skipped", r.out)
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "skipped", r.ev("SF-PROTECT-OWNED"))
+        # Unreadable, it isn't honored, and the evidence doesn't claim a workflow is there.
+        repo = self.repo(files=files)
+        repo.gh_repo["workflows"] = None
+        repo.state["graphql"]["SetupRepo"]["stdout"]["errors"] = [{"type": "FORBIDDEN", "path": ["repository", "workflows"],
+                                                                   "message": "no"}]
+        r = repo.run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "unchecked", r.out)
+        self.assertIn("can't be honored until the workflow can be read", r.ev("SF-OWNED-WORKFLOW"))
+        self.assertNotIn("is there", r.ev("SF-OWNED-WORKFLOW"))
+
+    def test_policy_statuses(self):
+        mine = dict(ruleset_file("code-owned-policy"), id=101)
+        cid = "SF-OWNED-POLICY"
+        r = self.repo().run()
+        self.assertEqual(r.st(cid), "done", r.ev(cid))
+        self.assertIn("allows pull_request_target for .github/workflows/code-owned.yml alone", r.ev(cid))
+        # Private: GitHub's default policy doesn't apply, and nothing is read.
+        repo = self.repo()
+        repo.gh_repo["visibility"] = "PRIVATE"
+        r = repo.run()
+        self.assertEqual(r.st(cid), "skipped", r.ev(cid))
+        self.assertFalse([c for c in r.calls if c.get("get")], r.calls)
+        self.assertIn("Code owned check makes those need a bypass", r.ev("SF-PROTECT-CODEOWNER"))
+        repo.gh_repo["visibility"] = None
+        self.assertEqual(repo.run().st(cid), "unchecked")
+        # No policy, or one that's off: the workflow never starts in a public repo.
+        for pols in ((), (dict(mine, enforcement="disabled"),), (dict(mine, enforcement="evaluate"),)):
+            repo = self.repo()
+            repo.set_policies(*pols)
+            r = repo.run()
+            self.assertEqual(r.st(cid), "missing", r.ev(cid))
+            self.assertIn("Code owned never starts", r.ev(cid))
+            self.assertNotIn("Code owned check makes those need a bypass", r.ev("SF-PROTECT-CODEOWNER"))
+        # Too wide: no condition, a glob, ~ALL, or another path beside it.
+        for cond in ({}, {"workflow_path": {"include": [".github/workflows/*.yml"], "exclude": []}},
+                     {"workflow_path": {"include": ["~ALL"], "exclude": []}},
+                     {"workflow_path": {"include": [sc.OWNED_WORKFLOW, ".github/workflows/lint.yml"], "exclude": []}}):
+            repo = self.repo()
+            repo.set_policies(dict(mine, conditions=cond))
+            r = repo.run()
+            self.assertEqual(r.st(cid), "drifted", "%s: %s" % (cond, r.ev(cid)))
+            self.assertIn("for workflows beyond %s alone: narrow it" % sc.OWNED_WORKFLOW, r.ev(cid))
+            self.assertNotIn("take the event out", r.ev(cid))
+            self.assertNotIn("never starts", r.ev(cid))
+        # Another active policy that takes it in and stops it, even beside the right one.
+        stops = [{"type": "restrict_action_events", "parameters": {"allowed_events": ["push", "pull_request"]}},
+                 {"type": "restrict_actions_actors", "parameters": {"allowed_actors": [{"id": 5, "type": "RepositoryRole"}]}},
+                 {"type": "require_lockfile"}]
+        for rule, words in zip(stops, ("but not pull_request_target", "limits who may start it", "doesn't judge")):
+            repo = self.repo()
+            repo.set_policies(mine, {"id": 102, "name": "Org rules", "enforcement": "active", "conditions": {},
+                                     "rules": [rule]})
+            r = repo.run()
+            self.assertEqual(r.st(cid), "drifted", r.ev(cid))
+            self.assertIn(words, r.ev(cid))
+        # A policy for other workflows only, or one that excludes it, doesn't stop it.
+        for cond in ({"workflow_path": {"include": [".github/workflows/lint.yml"], "exclude": []}},
+                     {"workflow_path": {"include": ["~ALL"], "exclude": [sc.OWNED_WORKFLOW]}}):
+            repo = self.repo()
+            repo.set_policies(mine, {"id": 102, "name": "Lint", "enforcement": "active", "conditions": cond,
+                                     "rules": stops[0:1]})
+            r = repo.run()
+            self.assertEqual(r.st(cid), "done", "%s: %s" % (cond, r.ev(cid)))
+            # But one that allows pull_request_target for those other workflows is wider than spec-flow.md allows:
+            # the event comes out of it, rather than the policy being narrowed to code-owned.yml.
+            lint = {"id": 102, "name": "Lint", "enforcement": "active", "conditions": cond, "rules": mine["rules"]}
+            repo.set_policies(mine, lint)
+            r = repo.run()
+            self.assertEqual(r.st(cid), "drifted", "%s: %s" % (cond, r.ev(cid)))
+            self.assertIn('"Lint" allows pull_request_target for workflows other than', r.ev(cid))
+            self.assertIn("take the event out of it", r.ev(cid))
+            self.assertNotIn("narrow it", r.ev(cid))
+            self.assertNotIn("never starts", r.ev(cid))
+            # Alone, it also says nothing allows it for code-owned.yml.
+            repo = self.repo()
+            repo.set_policies(lint)
+            r = repo.run()
+            self.assertEqual(r.st(cid), "drifted", "%s: %s" % (cond, r.ev(cid)))
+            self.assertIn("take the event out of it", r.ev(cid))
+            self.assertIn("no active Actions policy allows it for %s" % sc.OWNED_WORKFLOW, r.ev(cid))
+        # Events or parameters in a form it doesn't read.
+        for rule in ({"type": "restrict_action_events", "parameters": "pull_request_target"},
+                     {"type": "restrict_action_events", "parameters": {"allowed_events": "pull_request_target"}},
+                     "restrict_action_events"):
+            repo = self.repo()
+            repo.set_policies(dict(mine, rules=[rule]))
+            r = repo.run()
+            self.assertEqual(r.st(cid), "unchecked", "%s: %s" % (rule, r.ev(cid)))
+            self.assertNotIn("Traceback", r.err)
+        # No workflow yet: missing, with no call spent on the policies.
+        repo = self.repo(files={k: v for k, v in done_files().items() if k != sc.OWNED_WORKFLOW})
+        r = repo.run()
+        self.assertEqual(r.st(cid), "missing", r.ev(cid))
+        self.assertIn("no Code owned workflow on the default branch yet", r.ev(cid))
+        self.assertFalse([c for c in r.calls if c.get("get")], r.calls)
+        # Can't be read: the list (needs admin), a policy, or more than it reads.
+        repo = self.repo()
+        repo.state["get"][POLICIES + "?per_page=100"] = {"rc": 1, "stdout": {"message": "Not Found", "status": "404"},
+                                                         "stderr": "gh: Not Found (HTTP 404)"}
+        r = repo.run()
+        self.assertEqual(r.st(cid), "unchecked", r.ev(cid))
+        self.assertIn("needs admin", r.ev(cid))
+        repo = self.repo()
+        del repo.state["get"][POLICIES + "/101"]
+        r = repo.run()
+        self.assertEqual(r.st(cid), "unchecked", r.ev(cid))
+        repo = self.repo()
+        repo.state["get"][POLICIES + "?per_page=100"]["stdout"]["total_count"] = 31
+        r = repo.run()
+        self.assertEqual(r.st(cid), "unchecked")
+        self.assertIn("count of the repo's Actions policies doesn't match", r.ev(cid))
+        self.assertNotIn("more Actions policies than", r.ev(cid))
+        repo = self.repo()
+        repo.set_policies(*[dict(mine, id=200 + i) for i in range(21)])
+        r = repo.run()
+        self.assertEqual(r.st(cid), "unchecked")
+        self.assertIn("more Actions policies than this check reads", r.ev(cid))
+        # --fast reads no policy.
+        r = self.repo().run("--fast")
+        self.assertNotIn(cid, r.out)
+        self.assertFalse([c for c in r.calls if c.get("get")], r.calls)
+
+    def test_policy_opt_out(self):
+        cid = "SF-OWNED-POLICY"
+        # Stated while Code owned is required: the workflow never starts, so every PR waits. Not honored.
+        files = dict(done_files(), **{".claude/kit/skills/setup.md": "## Not used\n- SF-OWNED-POLICY: we're fine\n",
+                                      ".github/CODEOWNERS": flow_codeowners()})
+        repo = self.repo(files=files)
+        repo.set_policies()
+        r = repo.run()
+        self.assertEqual(r.st(cid), "missing", r.ev(cid))
+        self.assertIn("a rule requires Code owned, which never starts here", r.ev(cid))
+        # Who requires it can't be read: not honored, and the evidence doesn't say a rule does.
+        repo = self.repo(files=files)
+        repo.set_policies()
+        self.non_admin(repo)
+        r = repo.run()
+        self.assertIn("a rule may require Code owned (SF-PROTECT-OWNED is unchecked)", r.ev(cid))
+        self.assertNotIn("a rule requires", r.ev(cid))
+        # A policy that stops it is there: not honored either.
+        repo = self.repo(files=files)
+        repo.set_policies(dict(ruleset_file("code-owned-policy"), id=101, conditions={}))
+        r = repo.run()
+        self.assertEqual(r.st(cid), "drifted", r.ev(cid))
+        self.assertIn("an active policy takes in the workflow", r.ev(cid))
+        # A private repo needs none: skipped as it is, with nothing said about a rule.
+        repo = self.repo(files=files)
+        repo.gh_repo["visibility"] = "PRIVATE"
+        r = repo.run()
+        self.assertEqual(r.st(cid), "skipped", r.ev(cid))
+        self.assertNotIn("not honored", r.ev(cid))
+        # With nothing requiring it, it counts.
+        repo = self.repo(files=files)
+        repo.set_policies()
+        del repo.gh_repo["rulesets"]["nodes"][0]["rules"]["nodes"][1]
+        r = repo.run()
+        self.assertEqual(r.st(cid), "skipped", r.ev(cid))
+        # Opting out of the workflow takes the policy with it.
+        files = {k: v for k, v in done_files().items() if k != sc.OWNED_WORKFLOW}
+        files[".claude/kit/skills/setup.md"] = "## Not used\n- SF-OWNED-WORKFLOW: approvals merge here\n"
+        repo = self.repo(files=files)
+        repo.set_policies()
+        del repo.gh_repo["rulesets"]["nodes"][0]["rules"]["nodes"][1]
+        r = repo.run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "skipped", r.out)
+        self.assertEqual(r.st(cid), "skipped", r.ev(cid))
+
+    def owned_rule(self, repo):
+        return repo.gh_repo["rulesets"]["nodes"][0]["rules"]["nodes"][1]["parameters"]["requiredStatusChecks"][0]
+
+    def test_protect_statuses(self):
+        repo = self.repo()
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "done", r.ev("SF-PROTECT-OWNED"))
+        self.assertIn('ruleset "Code owner review"', r.ev("SF-PROTECT-OWNED"))
+        # From any source: an agent's commit status could pass it.
+        self.owned_rule(repo)["integrationId"] = None
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "drifted", r.ev("SF-PROTECT-OWNED"))
+        self.assertIn("any source", r.ev("SF-PROTECT-OWNED"))
+        # In Spec gate, beside Spec: its bypass would skip Spec, and Spec gate has none anyway.
+        repo = self.repo()
+        del repo.gh_repo["rulesets"]["nodes"][0]["rules"]["nodes"][1:]
+        repo.gh_repo["rulesets"]["nodes"][1]["rules"]["nodes"][0]["parameters"]["requiredStatusChecks"].append(
+            {"context": "Code owned", "integrationId": 15368})
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "drifted", r.ev("SF-PROTECT-OWNED"))
+        self.assertIn("require Code owned in Code owner review instead", r.ev("SF-PROTECT-OWNED"))
+        # In a ruleset nobody can bypass: a code-owned PR could never merge.
+        repo = self.repo()
+        repo.gh_repo["rulesets"]["nodes"][0]["bypassActors"] = {"totalCount": 0, "nodes": []}
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "drifted", r.ev("SF-PROTECT-OWNED"))
+        self.assertIn("no bypass", r.ev("SF-PROTECT-OWNED"))
+        # Bypassable outside a PR, or by someone other than an admin.
+        for actor, word in (({"bypassMode": "ALWAYS", "repositoryRoleDatabaseId": 5, "organizationAdmin": False},
+                             "outside a PR"),
+                            ({"bypassMode": "PULL_REQUEST", "repositoryRoleDatabaseId": 4, "organizationAdmin": False},
+                             "someone other than an admin")):
+            repo = self.repo()
+            repo.gh_repo["rulesets"]["nodes"][0]["bypassActors"] = {"totalCount": 1, "nodes": [actor]}
+            r = repo.run()
+            self.assertEqual(r.st("SF-PROTECT-OWNED"), "drifted", r.ev("SF-PROTECT-OWNED"))
+            self.assertIn(word, r.ev("SF-PROTECT-OWNED"))
+        # Classic protection can't hold it either way.
+        repo = self.repo()
+        del repo.gh_repo["rulesets"]["nodes"][0]["rules"]["nodes"][1:]
+        repo.gh_repo["defaultBranchRef"]["branchProtectionRule"] = classic(requiredStatusChecks=[
+            {"context": "Spec", "app": {"databaseId": 15368}}, {"context": "Code owned", "app": {"databaseId": 15368}}])
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "drifted", r.ev("SF-PROTECT-OWNED"))
+        self.assertIn("classic protection requires it for administrators too", r.ev("SF-PROTECT-OWNED"))
+        # A good ruleset beside a source that requires it and can't be bypassed: every code-owned PR is stuck.
+        both = [{"context": "Spec", "app": {"databaseId": 15368}}, {"context": "Code owned", "app": {"databaseId": 15368}}]
+        repo = self.repo()
+        repo.gh_repo["defaultBranchRef"]["branchProtectionRule"] = classic(requiredStatusChecks=both)
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "drifted", r.ev("SF-PROTECT-OWNED"))
+        self.assertIn("for administrators too", r.ev("SF-PROTECT-OWNED"))
+        repo = self.repo()
+        repo.gh_repo["rulesets"]["nodes"][1]["rules"]["nodes"][0]["parameters"]["requiredStatusChecks"].append(
+            {"context": "Code owned", "integrationId": 15368})
+        r = repo.run()
+        self.assertEqual(r.st("SF-PROTECT-OWNED"), "drifted", r.ev("SF-PROTECT-OWNED"))
+        self.assertIn('ruleset "Spec gate" requires it and has no bypass', r.ev("SF-PROTECT-OWNED"))
+        # Beside classic protection that leaves administrators out, which blocks nothing, the ruleset holds.
+        repo = self.repo()
+        repo.gh_repo["defaultBranchRef"]["branchProtectionRule"] = classic(requiredStatusChecks=both,
+                                                                           isAdminEnforced=False)
+        self.assertEqual(repo.run().st("SF-PROTECT-OWNED"), "done")
+
+
+def owned_script(text=None):
+    """The run: script of spec-flow.md's Code owned job (or of the workflow text given), as the runner gets it."""
+    block = sc.fenced_block(read(FLOW), "name: Code owned") if text is None else text.splitlines()
+    start = next(i for i, ln in enumerate(block) if re.match(r"^\s+run: \|$", ln)) + 1
+    indent = len(block[start]) - len(block[start].lstrip())
+    return "\n".join(ln[indent:] for ln in block[start:]) + "\n"
+
+
+STUB_GH = r'''#!%s
+import json, os, sys
+d = os.environ["STUB_DIR"]
+with open(os.path.join(d, "state.json")) as f:
+    st = json.load(f)
+with open(os.path.join(d, "calls.log"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+args = sys.argv[1:]
+if args[:1] != ["api"] or os.environ.get("GH_TOKEN") != "t0ken":
+    sys.exit("stub gh: unexpected call %%r" %% args)
+path = [a for a in args[1:] if not a.startswith("-")][0]
+if path == "repos/octo/widgets/pulls/7":
+    n_path = os.path.join(d, "n")
+    n = int(open(n_path).read()) if os.path.exists(n_path) else 0
+    open(n_path, "w").write(str(n + 1))
+    if st.get("fail") == "pr":
+        sys.exit("HTTP 502")
+    prs = st["prs"]
+    sys.stdout.write(json.dumps(prs[min(n, len(prs) - 1)]))
+elif path == "repos/octo/widgets/pulls/7/files?per_page=100" and "--paginate" in args:
+    if st.get("fail") == "files":
+        sys.exit("HTTP 502")
+    sys.stdout.write(st["raw"] if "raw" in st else "".join(json.dumps(p) for p in st["pages"]))
+else:
+    sys.exit("stub gh: unexpected path %%r" %% path)
+''' % sys.executable
+
+HEAD_SHA = "a" * 40
+
+
+class CodeOwnedJob(unittest.TestCase):
+    """spec-flow.md's Code owned job, its run: script under /bin/bash (macOS's 3.2 too) against a stub gh."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="owned-job.")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.jq = shutil.which("jq")
+        self.assertIsNotNone(self.jq, "these tests need jq, as GitHub's runners have it")
+
+    @staticmethod
+    def job_env(tmp, files=None, prs=None, pages=None, **state):
+        """A stub gh serving one PR's files, and the env the runner gives the job; returns the env."""
+        d = tempfile.mkdtemp(dir=tmp)
+        os.makedirs(os.path.join(d, "bin"))
+        os.makedirs(os.path.join(d, "temp"))
+        names = files if files is not None else ["src/app.py", "README.md"]
+        entries = [n if isinstance(n, dict) else {"filename": n, "status": "modified", "patch": "@@ x"} for n in names]
+        pr = {"head": {"sha": HEAD_SHA}, "base": {"ref": "main"}, "changed_files": len(entries)}
+        state.setdefault("prs", prs or [pr])
+        state.setdefault("pages", pages if pages is not None else
+                         [entries[i:i + 100] for i in range(0, len(entries), 100)] or [[]])
+        with open(os.path.join(d, "state.json"), "w") as f:
+            json.dump(state, f)
+        with open(os.path.join(d, "bin", "gh"), "w") as f:
+            f.write(STUB_GH)
+        os.chmod(os.path.join(d, "bin", "gh"), 0o755)
+        return {"PATH": os.pathsep.join([os.path.join(d, "bin"), os.path.dirname(shutil.which("jq")), "/usr/bin", "/bin"]),
+                "STUB_DIR": d, "RUNNER_TEMP": os.path.join(d, "temp"), "GH_TOKEN": "t0ken", "REPO": "octo/widgets",
+                "PR": "7", "HEAD": HEAD_SHA, "BASE": "main", "DEFAULT": "main"}
+
+    def run_job(self, files=None, prs=None, pages=None, env=None, **state):
+        e = self.job_env(self.tmp, files, prs, pages, **state)
+        d = e["STUB_DIR"]
+        e.update(env or {})
+        res = subprocess.run(["/bin/bash", "-c", owned_script()], env=e, capture_output=True, text=True, timeout=60)
+        calls = []
+        if os.path.exists(os.path.join(d, "calls.log")):
+            with open(os.path.join(d, "calls.log")) as f:
+                calls = [json.loads(ln) for ln in f]
+        return res, calls
+
+    def passes(self, **kw):
+        res, calls = self.run_job(**kw)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        return res, calls
+
+    def fails(self, word, **kw):
+        res, calls = self.run_job(**kw)
+        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        if word:
+            self.assertIn(word, res.stdout + res.stderr)
+        return res, calls
+
+    def test_an_ordinary_pr_passes(self):
+        res, calls = self.passes()
+        self.assertIn("None of the PR's 2 files is code-owned.", res.stdout)
+        # The head is read before the listing and again after it, so a push between them can't pass.
+        self.assertEqual([c[1] for c in calls], ["repos/octo/widgets/pulls/7", "--paginate",
+                                                 "repos/octo/widgets/pulls/7"], calls)
+        self.passes(files=[".github/workflowsx/a.yml", ".spec.jsonx", "src/.github/workflows/a.yml", "xCODEOWNERS",
+                           "docs/CODEOWNERS.md", ".claude/kit/skills/do-issue.md.bak", ".claude/kit/skills/other.md"])
+        self.passes(files=["f%d" % i for i in range(300)])      # three pages, up to the cap
+
+    def test_owned_paths_fail(self):
+        for name in (".github/workflows/x.yml", ".github/actions/a/action.yml", ".spec.json", ".github/CODEOWNERS",
+                     "CODEOWNERS", "docs/CODEOWNERS", ".claude/kit/skills/do-issue.md", ".claude/kit/skills/setup.md",
+                     ".GitHub/Workflows/x.yml", ".Claude/Kit/Skills/Do-Issue.md", ".github/workflows",
+                     ".spec.json/x"):
+            res, _ = self.fails("an admin merges it on purpose", files=["src/a.py", name])
+            self.assertIn(json.dumps(name), res.stdout.splitlines(), name)
+        # A rename out of an owned path, and a removal, count; the 101st file, on page two, too.
+        self.fails("an admin merges it", files=[{"filename": "spec.json.bak", "previous_filename": ".spec.json",
+                                                 "status": "renamed"}])
+        self.fails("an admin merges it", files=[{"filename": "CODEOWNERS", "status": "removed"}])
+        self.fails("an admin merges it", files=["f%d" % i for i in range(100)] + [".github/workflows/x.yml"])
+
+    def test_names_cant_write_commands(self):
+        name = ".github/workflows/::error::forged\n::warning::x"
+        res, _ = self.fails("an admin merges it", files=[name])
+        out = res.stdout.splitlines()
+        self.assertTrue(out[0].startswith("::stop-commands::") and len(out[0]) > len("::stop-commands::") + 16, out)
+        self.assertIn(json.dumps(name), out)
+        self.assertFalse([ln for ln in out[1:] if ln.startswith("::")], out)
+
+    def test_moved_or_retargeted(self):
+        pr = {"head": {"sha": HEAD_SHA}, "base": {"ref": "main"}, "changed_files": 2}
+        moved = dict(pr, head={"sha": "b" * 40})
+        evil = dict(pr, base={"ref": "evil"})
+        self.fails("moved since this run started", prs=[moved])
+        self.fails("moved since this run started", prs=[pr, moved])       # after the listing
+        self.fails("moved since this run started", prs=[evil])            # a re-run after a retarget
+        self.fails("moved since this run started", prs=[pr, evil])
+        self.fails("base isn't the default branch", env={"BASE": "evil"})
+        self.fails("names no PR or head commit", env={"HEAD": "main"})
+        self.fails("names no PR or head commit", env={"PR": "7 8"})
+
+    def test_counts_and_cap(self):
+        self.fails("more than the 300", files=["f%d" % i for i in range(301)])
+        pr = {"head": {"sha": HEAD_SHA}, "base": {"ref": "main"}}
+        for bad in (None, "2", -1, 2.5):
+            self.fails("no count", prs=[dict(pr, changed_files=bad)])
+        self.fails("listed 1 of the PR's 2 files", prs=[dict(pr, changed_files=2)], pages=[[{"filename": "a"}]])
+        self.fails("listed 0 of the PR's 1 files", prs=[dict(pr, changed_files=1)], pages=[[]])
+
+    def test_errors_fail(self):
+        self.fails(None, fail="pr")
+        self.fails(None, fail="files")
+        self.fails(None, raw="not json")
+        self.fails(None, raw='{"message": "Not Found"}', prs=[{"head": {"sha": HEAD_SHA}, "base": {"ref": "main"},
+                                                                "changed_files": 2}])
+        self.fails(None, files=[{"filename": None}])
+        self.fails(None, files=[{"filename": 7}])
 
 
 class Lines(io.StringIO):
