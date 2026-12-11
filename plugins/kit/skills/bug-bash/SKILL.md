@@ -17,7 +17,9 @@ A repo's extension may have three headings: `## Label` (the label that marks a b
 
 ## 1. Triage
 
-First ask the person whether to leave anything out of this bash: an area, a set of issues, or bugs another plan already holds. Check the repo has `kit:roadmap`'s three severity labels (`gh label list --limit 200 --json name --jq '.[].name'`). Without them, leave the brief's severity paragraph out, so the triage ranks by reach alone, and tell the person once that `kit:roadmap`'s setup step 3 adds them. Then start `kit:product-manager` with this brief, filling in the label, the extension's `## Quick fix` text, the cap (below) and what to leave out:
+First run `${CLAUDE_PLUGIN_ROOT}/skills/roadmap/scripts/roadmap.sh access` once (`kit:roadmap`'s *What the person can write*). A bash ends in a PR, so when a `cannot:` line says the person can't push, tell them now that step 4 won't start `kit:do-issue`: the triage and their pick still help, and step 4 hands the batch over as a list for someone who can push. When one says they can't label issues, step 3 sets no severity and applies no close; it lists them instead. When the repo has a roadmap but `project=` isn't `write` or `read`, add to the brief below: "This account can't see the repo's Project: read the bugs as for a repo without a roadmap." Say each of these in one line.
+
+Then ask the person whether to leave anything out of this bash: an area, a set of issues, or bugs another plan already holds. Check the repo has `kit:roadmap`'s three severity labels (`gh label list --limit 200 --json name --jq '.[].name'`). Without them, leave the brief's severity paragraph out, so the triage ranks by reach alone, and tell the person once that `kit:roadmap`'s setup step 3 adds them. Then start `kit:product-manager` with this brief, filling in the label, the extension's `## Quick fix` text, the cap (below) and what to leave out:
 
 > Triage this repo's open bugs for a bug bash. This is a read: propose, don't edit, claim or close anything.
 >
@@ -44,9 +46,9 @@ They may take the batch as proposed, add or drop fixes, or take none, and may co
 
 ## 3. Set severities, and close what they approved
 
-Load `kit:roadmap` for its script and its "Severity on bugs" commands. First set each proposed severity as the person left it, one label per bug, a second apart, skipping bugs whose close line this step applies. That needs no owner's approval, so do it whoever the person is. There are none to set when step 1 left severity out.
+Load `kit:roadmap` for its script and its "Severity on bugs" commands. First set each proposed severity as the person left it, one label per bug, a second apart, skipping bugs whose close line this step applies. That needs no owner's approval, so do it whoever the person is, when step 1's check says they can label issues; when it says they can't, list each as `#N severity: none → <level> — <evidence>` in the summary for someone who can, and list the approved close lines there too. There are none to set when step 1 left severity out.
 
-Then the closes. Write the approved close lines to a change file in its `apply` format (`20	close	open	completed	<reason>`, with the reason as the comment) and run `roadmap.sh apply <file> --check`, then `roadmap.sh apply <file>`. Without a roadmap, close each with `gh issue close N --reason <completed or "not planned", as the line says> --comment "<reason>"`, a second apart. Skip the closes when they approved none.
+Then the closes, when step 1's check says the person can close issues. Write the approved close lines to a change file in its `apply` format (`20	close	open	completed	<reason>`, with the reason as the comment) and run `roadmap.sh apply <file> --check`, then `roadmap.sh apply <file>`. Without a roadmap, close each with `gh issue close N --reason <completed or "not planned", as the line says> --comment "<reason>"`, a second apart. Skip the closes when they approved none.
 
 ## 4. Hand the batch to `kit:do-issue`
 
@@ -54,4 +56,4 @@ Load `kit:do-issue` with the approved issue numbers (`kit:do-issue 12 15 18`). I
 - the triage is step 1's plan: each issue's files and one-line plan, the fixes that touch the same file, and any work they genuinely share. Its batch check needn't start the product-manager again;
 - this is a bug bash, so the batch spans areas on purpose and only size or risk makes a fix a misfit. A fix that turns out bigger or riskier than the triage said goes to the person as a misfit, as `kit:do-issue` says; if they drop it, it follows do-issue's steps for dropping an issue and goes in the summary as not quick.
 
-With no approved fixes, stop after step 3 and say so.
+With no approved fixes, stop after step 3 and say so. When step 1's check said the person can't push, don't load `kit:do-issue`: give them the approved batch, each issue with its files and one-line plan, for someone who can push, and stop.

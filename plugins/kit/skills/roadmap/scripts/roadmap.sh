@@ -22,6 +22,8 @@
 #                                       #   --check only reports what it would do (format in SKILL.md)
 #   roadmap.sh block N M                # issue N is blocked by issue M
 #   roadmap.sh sub PARENT CHILD         # CHILD becomes a sub-issue of PARENT
+#   roadmap.sh access                   # what you can write here: your permission on the repo, whether you
+#                                       #   can write to its Project, and what each allows; reads only
 #   roadmap.sh limit                    # is GitHub accepting calls, and when do the limits reset?
 set -euo pipefail
 
@@ -74,7 +76,7 @@ resolve_project() {
 $(jq -r '.[] | "  \(.resourcePath)  \(.title)"' <<<"$projects")"
     projects=$roadmaps
   fi
-  [[ $(jq length <<<"$projects") -eq 1 ]] || die "no Project linked to $REPO (see references/setup.md)"
+  [[ $(jq length <<<"$projects") -eq 1 ]] || die "no Project linked to $REPO that you can see (see references/setup.md)"
   P_ID=$(jq -r '.[0].id' <<<"$projects")
   P_URL=$(jq -r '.[0].url' <<<"$projects")
   P_NUMBER=$(jq -r '.[0].number' <<<"$projects")
@@ -1064,6 +1066,60 @@ case "$cmd" in
     g api -X POST "repos/$REPO/issues/$1/sub_issues" \
       -F sub_issue_id="$(issue_db_id "$2")" >/dev/null
     echo "#$2 is a sub-issue of #$1"
+    ;;
+
+  access)
+    [[ $# -eq 0 ]] || die "usage: roadmap.sh access"
+    who=$(g api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" -f query='
+        query Access($owner: String!, $name: String!) {
+          viewer { login } repository(owner: $owner, name: $name) { viewerPermission } }' \
+      --jq '[.data.viewer.login, (.data.repository.viewerPermission // "NONE")] | @tsv')
+    login=$(cut -f1 <<<"$who"); perm=$(cut -f2 <<<"$who")
+    case $perm in
+      ADMIN) rank=5 ;; MAINTAIN) rank=4 ;; WRITE) rank=3 ;; TRIAGE) rank=2 ;; READ) rank=1 ;; *) rank=0 ;;
+    esac
+    # A private board the viewer can't see, or a token without the project scope, makes finding the
+    # Project fail. Here that's an answer, not an error, so look in a process of its own.
+    if found=$("$BASH" "$0" project 2>"$ERRF"); then
+      P_ID=$(sed -n 's/^id=//p' <<<"$found")
+      proj="$(sed -n 's/^owner=//p' <<<"$found")/$(sed -n 's/^number=//p' <<<"$found")"
+      # On a line of its own, so a refusal here exits through g rather than reading as a read-only board.
+      pc=$(g api graphql -f id="$P_ID" -f query='
+            query AccessProject($id: ID!) { node(id: $id) { ... on ProjectV2 { viewerCanUpdate } } }' \
+            --jq '.data.node.viewerCanUpdate')
+      if [[ $pc == true ]]; then pw=write; else pw=read; fi
+      # viewerCanUpdate is the person's role on the board, not their token's scopes: a token with
+      # read:project but not project still has its writes refused. A token that lists no scopes
+      # (a fine-grained one) can't be checked here.
+      scopes=$(gh api -i rate_limit 2>/dev/null | tr -d '\r' \
+        | awk 'tolower($0) ~ /^x-oauth-scopes:/ { sub(/^[^:]*: */, ""); print; exit }') || scopes=""
+      if [[ $pw == write && -n $scopes && ", $scopes," != *", project,"* ]]; then pw=scope; fi
+      if [[ $pw == scope ]]; then project="$proj read (your token has no project scope)"; else project="$proj $pw"; fi
+    elif grep -q '^roadmap.sh: GitHub looks to be refusing' "$ERRF"; then
+      cat "$ERRF" >&2; exit 1
+    elif grep -qE 'no Project linked to|Could not resolve to a ProjectV2' "$ERRF"; then
+      pw=none; project="none you can see"
+    else
+      pw=unknown; project="unknown: $(head -1 "$ERRF" | sed 's/^roadmap\.sh: //')"
+    fi
+    can=() cannot=()
+    if [[ $rank -ge 1 ]]; then can+=("comment on and file issues"); else cannot+=("comment on or file issues (needs READ)"); fi
+    if [[ $rank -ge 2 ]]; then can+=("label issues, severity included, set their milestone, and close or reopen them")
+    else cannot+=("label issues, severity included, set their milestone, or close or reopen them (needs TRIAGE)"); fi
+    if [[ $rank -ge 3 ]]; then can+=("push a branch and open a pull request from it, and create labels and milestones")
+    else cannot+=("push a branch or open a pull request from it, or create labels and milestones (needs WRITE)"); fi
+    if [[ $rank -ge 5 ]]; then can+=("change rulesets and branch protection")
+    else cannot+=("change rulesets or branch protection (needs ADMIN)"); fi
+    case $pw in
+      write) can+=("claim issues and set Status and Priority on the Project") ;;
+      read) cannot+=("claim issues or set Status and Priority (the Project is read-only to you)") ;;
+      scope) cannot+=("claim issues or set Status and Priority (your token has no project scope: gh auth refresh -s project adds it)") ;;
+      none) cannot+=("claim issues or set Status and Priority (no Project you can see)") ;;
+      *) cannot+=("claim issues or set Status and Priority (couldn't tell: see project=)") ;;
+    esac
+    printf 'viewer=%s\nrepo=%s %s\nproject=%s\n' "$login" "$REPO" "$perm" "$project"
+    [[ ${#can[@]} -eq 0 ]] || printf 'can: %s\n' "${can[@]}"
+    [[ ${#cannot[@]} -eq 0 ]] || printf 'cannot: %s\n' "${cannot[@]}"
     ;;
 
   limit)

@@ -22,7 +22,6 @@
     }
    },
    "doIssue": null,
-   "hasVulnerabilityAlertsEnabled": false,
    "issues": {
     "nodes": [
      {

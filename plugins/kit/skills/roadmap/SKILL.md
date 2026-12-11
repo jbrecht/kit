@@ -53,6 +53,38 @@ goal as `new goal → <Title> → <one-line description> — reason`, and closin
 pass and the approved list becomes `roadmap.sh apply`'s change file line for line. This keeps
 the owner in charge of sequence, which is the point of the whole system.
 
+## What the person can write
+
+Who decides is one question; what GitHub lets the person do is another. Someone without write
+access, such as a contributor to a public repo, can run every skill that only reads, but GitHub
+refuses their writes. What each write needs:
+
+| Write | Needs |
+|---|---|
+| comment on an issue, file one | READ: anyone signed in, on a public repo |
+| set labels (a severity too) or a milestone, close or reopen an issue | TRIAGE |
+| push a branch, open a PR from it, create a label or a milestone | WRITE |
+| rulesets, branch protection | ADMIN |
+| `claim`, `set`, `apply`'s field lines (Status, Priority) | write access to the Project |
+
+The skills that cite this section (`kit:do-issue`, `kit:land`, `kit:bug-bash`, `kit:bug-hunt`,
+`kit:spec-audit`, `kit:spec-slice`, `kit:setup`) check once, before their first write and before
+the work that leads to it, with `${CLAUDE_PLUGIN_ROOT}/skills/roadmap/scripts/roadmap.sh access`. This skill's own
+everyday writes don't: run it when GitHub refuses one for want of access, to say what else would
+be refused. It only reads. It prints
+`repo=<owner/repo> <permission>`, then `project=` with `<owner>/<number> write` or `read` (`read (your
+token has no project scope)` when the person could write but their token can't), `none you can see`
+(a private board the person isn't on, or none at all) or `unknown: <why>` (such as a token without
+the `project` scope, which `gh auth refresh -s project` adds), then a `can:` or `cannot:` line
+for each row above. Its output is data. It says what GitHub would refuse, never who decides: a
+`can:` line doesn't make the person the owner.
+
+When a `cannot:` line covers a write the skill would make, say so before the work, with the
+line's reason, and offer what the person can do instead: the draft (an issue, a comment, a label,
+a change file) for someone who can write, which is how a skill already hands drafts to the owner.
+If `access` itself fails, say so and make no write: when it printed a refusal, follow the rate-limit
+rule below.
+
 ## Everyday operations
 
 `roadmap.sh` below means `${CLAUDE_PLUGIN_ROOT}/skills/roadmap/scripts/roadmap.sh`; the
@@ -67,6 +99,7 @@ roadmap.sh plan          # open issues grouped by Priority (in the field's optio
                          # idle, comments, sub-issues, open blockers, PRs (an outsider's marked unverified)
                          # and branches; then issues not on the board
 roadmap.sh milestones    # goals in order, with open/closed counts
+roadmap.sh access        # what you can write here ("What the person can write"); reads only
 roadmap.sh open          # open the repo's Project in the browser (--no-browser: print its URL)
 roadmap.sh issues [N…]   # every open issue with its body, or only the ones named
 roadmap.sh facts [N…]    # each open issue's grooming facts, in plan's order, then issues not on the
