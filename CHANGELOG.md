@@ -2,7 +2,7 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
-## Unreleased
+## v1.12.0
 
 - `roadmap.sh open` prints the repo's Roadmap Project's URL and has `gh` open it in your browser, so a caller doesn't have to parse `roadmap.sh project`'s output; `--no-browser` only prints the URL (#237). gh picks the browser on each platform and honours `GH_BROWSER` and `BROWSER`. `project`'s output is unchanged.
 - `kit-roadmap`, a new script beside `roadmap.sh`, lets something outside a Claude Code session (a VS Code task, a shell alias, an editor extension) run the `roadmap.sh` of the release the repo's sessions run, without naming a versioned cache directory or the marketplace clone, which follows `main` (#237). Copy it once to a directory on your PATH (README › Running roadmap.sh outside a session). It reads `installed_plugins.json` the way `/kit:setup` does, taking the checkout's own project- or local-scope entry, then its main checkout's for a worktree; failing both, it takes a user-scope install, which `/kit:setup` doesn't count. It runs only kit's copy in the plugin cache, never a clone, a working copy or another plugin's files.
