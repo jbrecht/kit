@@ -1462,7 +1462,7 @@ class Check:
         else:
             # Bypassed outside a PR (a ruleset actor in ALWAYS or EXEMPT mode, or classic protection that
             # leaves admins out or lets named actors skip the PR), or through a PR by someone other than an admin.
-            held, outside, unknown, notes, fresh = [], [], [], [], []
+            held, outside, unknown, fresh = [], [], [], []
             for label, kind, g, stale_off in codeowner:
                 if isinstance(g, str):
                     outside.append("%s, %s: allow only the admin role, through a PR" % (label, g))
@@ -1473,11 +1473,9 @@ class Check:
                     (held if g else unknown).append(label)
                     if g and stale_off:
                         fresh.append(label)
-                if kind == "classic" and g and len(self.writers() or ()) == 1:
-                    notes.append("with admins included and one maintainer, a code-owned PR can't merge without "
-                                 "lifting protection; spec-flow's two rulesets avoid that")
             # With more than one maintainer an approval is what merges a code-owned PR, so it must not
-            # survive a push that changes the PR after it (one maintainer approves nothing: the admin bypasses).
+            # survive a push that changes the PR after it. With one maintainer, the rule passes their own PRs with no
+            # review, and an approval goes only to someone else's PR, which that maintainer still merges.
             if held and not fresh and self.writers() is None:
                 self.set("SF-PROTECT-CODEOWNER", "unchecked", "code-owner review required (%s), but an approval survives "
                          "later pushes, and the maintainers can't be counted (%s) to tell whether that matters"
@@ -1486,8 +1484,10 @@ class Check:
                 self.set("SF-PROTECT-CODEOWNER", "drifted", "code-owner review required (%s), but an approval survives "
                          "later pushes: dismiss stale approvals when new commits are pushed" % ", ".join(held))
             elif held:
-                self.set("SF-PROTECT-CODEOWNER", "done", "code-owner review required (%s)%s" % (
-                    ", ".join(held), "; " + notes[0] if notes else ""))
+                self.set("SF-PROTECT-CODEOWNER", "done", "code-owner review required (%s)%s" % (", ".join(held), (
+                    "; with one maintainer, it asks nothing of PRs opened under their account, their agents' included, "
+                    "since GitHub doesn't ask an author to review their own PR: release-engineer's flag is the check "
+                    "on those") if len(self.writers() or ()) == 1 else ""))
             elif unknown:
                 self.set("SF-PROTECT-CODEOWNER", "unchecked", "code-owner review required (%s), but who may bypass it "
                          "can't be read: needs admin on the repo, or on the organization for its ruleset" % ", ".join(unknown))
