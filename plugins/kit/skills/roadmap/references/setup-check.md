@@ -4,7 +4,7 @@ How `kit:setup`'s script judges each step of `setup.md` (beside this file). That
 
 Statuses: **done**; **missing** (the step wasn't done); **drifted** (done, but no longer as `setup.md` says); **skipped** (an optional step not taken, a part a just-for-you install doesn't use, or the repo states, in its opt-outs, that it doesn't use this, and why; `kit:setup` says where opt-outs live and when they count); **unchecked** (the script couldn't read what it needed, and says why); **judge** (the session judges it from the facts the script printed).
 
-Not checked: step 1's preconditions (the `project` scope on `gh`) are machine state, for rig's `machine-state.py`; step 2 is the interview and step 7 the report.
+Not checked: step 1's preconditions (the `project` scope on `gh`) are machine state, which `kit:setup`'s full check reports only when rig's `machine-state.py` is installed; step 2 is the interview and step 7 the report.
 
 When the repo has no Roadmap section in `CLAUDE.md`, no section on the default branch, and no linked Project, none of the roadmap exists, and the script prints one line, `roadmap missing`, instead of the checks below, or `roadmap skipped` when the repo states `roadmap: not used, because …`. When there's no Roadmap section but the repo's Projects can't be read (`gh` without the `project` scope), the one line is `roadmap unchecked`; under a just-for-you install it's `roadmap skipped`. With a Roadmap section and an unreadable Project, the Project's checks read **unchecked**.
 

