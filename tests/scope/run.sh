@@ -455,5 +455,162 @@ ok_if "  ...and a change file's <N> is digits too" grep -qF 'with `<N>` digits o
 ok_if "  ...and applies it to the PR number" grep -qF '`gh pr view <PR number> --json state,body,labels`, with the number when the caller names the PR, checked as digits as above' "$f"
 ok_if "  ...and no other gh command takes a placeholder" eval "! grep -oE '\`gh [^\`]*<[^>]*>[^\`]*\`' '$f' | grep -vxF -e '\`gh issue view <N>\`' -e '\`gh pr view <PR number> --json state,body,labels\`'"
 
+# kit:land's keep-both check (step 3): the commands the skill gives, run on
+# scratch merges. A merge that keeps both sides of a conflict in a listed file,
+# in either order, passes; anything else means the gate.
+l=$KIT/plugins/kit/skills/land/SKILL.md
+ok_if "kit:land reads the append-only list from the base only" grep -qF '`git show refs/remotes/origin/<base>:.claude/kit/skills/land.md`, never from the copy above or the PR'"'"'s checkout' "$l"
+ok_if "  ...leaving out steering files" grep -qF 'compared without regard to case and at any depth, under `.claude/`, `.git*` or `.github/`, a `CLAUDE.md`, `CLAUDE.local.md` or `.mcp.json`, a file a `CLAUDE.md` imports, or one of the files step 5 lists as running or steering code' "$l"
+ok_if "  ...matches a conflicted name to the list before any command uses it" grep -qF 'a name not on the list, quoted or not, means the gate, and never goes into a command. From here on, `<f>` is the list'"'"'s path' "$l"
+ok_if "  ...a clean-merged touched file still means the gate" grep -qF 'one that merged cleanly, even an append-only one, means the gate' "$l"
+ok_if "  ...pins the commits by SHA" grep -qF '`git rev-list --parents -n 1 <M>` prints exactly `<M> <P0> <b0>`: its two parents, in that order, and no third' "$l"
+ok_if "  ...never prints the union" grep -qF 'never add `-p`, which prints the whole file' "$l"
+ok_if "  ...and the fast gate stands only for HEAD as checked" grep -qF '`git rev-parse HEAD` must still print the merge commit step 3 made, or `<P0>` when step 3 merged nothing' "$l"
+for w in 'git merge-base --all <M>^1 <M>^2' \
+  'git --attr-source=refs/remotes/origin/<base> merge-tree --write-tree --name-only --no-messages <M>^1 <M>^2' \
+  'git diff --name-only --no-renames --ignore-submodules=none <T> <M>' \
+  "git ls-tree --full-tree <B> -- '<f>'" \
+  "git diff --numstat --no-renames <B> <M>^1 -- '<f>'" \
+  "git diff --numstat --no-renames <B> <M>^2 -- '<f>'" \
+  "git merge-file --object-id --union '<M>^2:<f>' '<B>:<f>' '<M>^1:<f>'" \
+  "git merge-file --object-id --union '<M>^1:<f>' '<B>:<f>' '<M>^2:<f>'"; do
+  ok_if "  ...gives \`$w\`" grep -qF "\`$w\`" "$l"
+done
+ok_if "kit lists its own CHANGELOG.md as append-only" grep -qxF -- '- CHANGELOG.md' "$KIT/.claude/kit/skills/land.md"
+
+gmaj=$(git --version | sed -n 's/^git version \([0-9]*\)\.[0-9]*.*/\1/p')
+gmin=$(git --version | sed -n 's/^git version [0-9]*\.\([0-9]*\).*/\1/p')
+if [[ -n $gmaj && -n $gmin ]] && [[ $gmaj -gt 2 || ( $gmaj -eq 2 && $gmin -ge 43 ) ]]; then
+  # kb <repo> <listed path>...: succeeds when HEAD, a merge of main into feat,
+  # passes the check, with main standing in for refs/remotes/origin/<base> and
+  # <repo>.p0 holding <P0>, feat before the merge.
+  kb() {
+    local d=$1 M B T o c p hit t f; shift
+    M=$(git -C "$d" rev-parse HEAD) || return 1
+    [[ $(git -C "$d" rev-list --parents -n 1 "$M") == "$M $(cat "$d.p0") $(git -C "$d" rev-parse main)" ]] || return 1
+    B=$(git -C "$d" merge-base --all "$M^1" "$M^2") || return 1
+    [[ $B =~ ^[0-9a-f]{40}$ ]] || return 1
+    o=$(git -C "$d" --attr-source=main merge-tree --write-tree --name-only --no-messages "$M^1" "$M^2")
+    [[ $? -le 1 ]] || return 1
+    T=$(printf '%s\n' "$o" | sed -n 1p)
+    [[ $T =~ ^[0-9a-f]{40}$ ]] || return 1
+    c=$(printf '%s\n' "$o" | sed 1d)
+    [[ -n $c ]] || return 1
+    while IFS= read -r f; do
+      hit=0; for p in "$@"; do [[ $f == "$p" ]] && hit=1; done
+      [[ $hit -eq 1 ]] || return 1
+    done <<< "$c"
+    t=$(comm -12 <(git -C "$d" diff --name-only --no-renames "$B" "$M^1" | sort) <(git -C "$d" diff --name-only --no-renames "$B" "$M^2" | sort))
+    while IFS= read -r f; do
+      [[ -z $f ]] || printf '%s\n' "$c" | grep -qxF -- "$f" || return 1
+    done <<< "$t"
+    while IFS= read -r f; do
+      [[ -z $f ]] || printf '%s\n' "$c" | grep -qxF -- "$f" || return 1
+    done <<< "$(git -C "$d" diff --name-only --no-renames --ignore-submodules=none "$T" "$M")"
+    while IFS= read -r f; do
+      for p in "$B" "$M^1" "$M^2" "$M"; do
+        [[ $(git -C "$d" ls-tree --full-tree "$p" -- "$f") == "100644 blob "* ]] || return 1
+      done
+      for p in "$M^1" "$M^2"; do
+        o=$(git -C "$d" diff --numstat --no-renames "$B" "$p" -- "$f")
+        [[ $(printf '%s\n' "$o" | wc -l | tr -d ' ') == 1 && $(printf '%s\n' "$o" | cut -f2) == 0 ]] || return 1
+      done
+      o=$(git -C "$d" rev-parse "$M:$f")
+      [[ $o == $(git -C "$d" merge-file --object-id --union "$M^2:$f" "$B:$f" "$M^1:$f") \
+        || $o == $(git -C "$d" merge-file --object-id --union "$M^1:$f" "$B:$f" "$M^2:$f") ]] || return 1
+    done <<< "$c"
+  }
+  # mk <dir> <main's CHANGELOG.md> [clean]: feat adds an entry, main changes
+  # the file as given, and feat is left mid-merge of main. With clean, both
+  # sides also change notes.txt in lines git merges cleanly.
+  H='# Changelog\n\n## Unreleased\n\n- one\n\nEnd.\n'
+  mk() {
+    git init -q -b main "$1"
+    printf '%b' "$H" > "$1/CHANGELOG.md"; printf 'a\nb\nc\nd\ne\n' > "$1/notes.txt"; commit "$1" init
+    git -C "$1" switch -qc feat
+    printf '%b' '# Changelog\n\n## Unreleased\n\n- one\n- feat entry\n  feat line two\n\nEnd.\n' > "$1/CHANGELOG.md"
+    [[ ${3:-} != clean ]] || printf 'A\nb\nc\nd\ne\n' > "$1/notes.txt"
+    commit "$1" feat
+    git -C "$1" switch -q main
+    printf '%b' "$2" > "$1/CHANGELOG.md"
+    [[ ${3:-} != clean ]] || printf 'a\nb\nc\nd\nE\n' > "$1/notes.txt"
+    commit "$1" base
+    git -C "$1" switch -q feat; hd "$1" > "$1.p0"
+    git -C "$1" --attr-source=main merge -q main >/dev/null 2>&1
+  }
+  # res <dir> <CHANGELOG.md>: resolves the conflict as given and commits the merge.
+  res() { printf '%b' "$2" > "$1/CHANGELOG.md"; git -C "$1" add -u && git -C "$1" commit -qm merge; }
+  MB='# Changelog\n\n## Unreleased\n\n- one\n- base entry\n\nEnd.\n'
+  BF='# Changelog\n\n## Unreleased\n\n- one\n- base entry\n- feat entry\n  feat line two\n\nEnd.\n'
+  FF='# Changelog\n\n## Unreleased\n\n- one\n- feat entry\n  feat line two\n- base entry\n\nEnd.\n'
+  k=$WD/keep
+  mk "$k/bf" "$MB"; res "$k/bf" "$BF"
+  ok_if "keep-both: the base's entry first passes" kb "$k/bf" CHANGELOG.md
+  mk "$k/ff" "$MB"; res "$k/ff" "$FF"
+  ok_if "  ...the branch's entry first passes" kb "$k/ff" CHANGELOG.md
+  ok_if "  ...a file not on the list means the gate" eval "! kb '$k/bf' NEWS.md"
+  ok_if "  ...so does an empty list" eval "! kb '$k/bf'"
+  mk "$k/il" "$MB"; res "$k/il" '# Changelog\n\n## Unreleased\n\n- one\n- feat entry\n- base entry\n  feat line two\n\nEnd.\n'
+  ok_if "  ...interleaved entries mean the gate" eval "! kb '$k/il' CHANGELOG.md"
+  mk "$k/ed" "$MB"; res "$k/ed" '# Changelog\n\n## Unreleased\n\n- one\n- base entry, edited\n- feat entry\n  feat line two\n\nEnd.\n'
+  ok_if "  ...an edited line means the gate" eval "! kb '$k/ed' CHANGELOG.md"
+  mk "$k/dr" "$MB"; res "$k/dr" '# Changelog\n\n## Unreleased\n\n- one\n- feat entry\n  feat line two\n\nEnd.\n'
+  ok_if "  ...a dropped side means the gate" eval "! kb '$k/dr' CHANGELOG.md"
+  mk "$k/ex" "$MB"; res "$k/ex" '# Changelog\n\n## Unreleased\n\n- one\n- base entry\n- feat entry\n  feat line two\n- extra\n\nEnd.\n'
+  ok_if "  ...an extra line means the gate" eval "! kb '$k/ex' CHANGELOG.md"
+  mk "$k/km" "$MB"; git -C "$k/km" add -u && git -C "$k/km" commit -qm merge
+  ok_if "  ...conflict markers committed mean the gate" eval "! kb '$k/km' CHANGELOG.md"
+  mk "$k/de" '# Changelog\n\n## Unreleased\n\n- base entry\n\nEnd.\n'
+  # Resolved as exactly git's union, so only the deletion check catches it.
+  uid=$(git -C "$k/de" merge-file --object-id --union main:CHANGELOG.md "$(git -C "$k/de" merge-base feat main):CHANGELOG.md" feat:CHANGELOG.md)
+  git -C "$k/de" cat-file -p "$uid" > "$k/de/CHANGELOG.md"; git -C "$k/de" add -u && git -C "$k/de" commit -qm merge
+  ok_if "  ...a side that deletes a line means the gate" eval "! kb '$k/de' CHANGELOG.md"
+  mk "$k/cl" "$MB" clean; res "$k/cl" "$BF"
+  ok_if "  ...a file both sides changed that merged cleanly means the gate" eval "! kb '$k/cl' CHANGELOG.md"
+  mk "$k/sl" "$MB"; printf 'slipped\n' >> "$k/sl/notes.txt"; res "$k/sl" "$BF"
+  ok_if "  ...a change slipped into the merge means the gate" eval "! kb '$k/sl' CHANGELOG.md"
+  mk "$k/x" "$MB"; printf '%b' "$BF" > "$k/x/CHANGELOG.md"; git -C "$k/x" add -u && git -C "$k/x" update-index --chmod=+x CHANGELOG.md && git -C "$k/x" commit -qm merge
+  ok_if "  ...an executable resolution means the gate" eval "! kb '$k/x' CHANGELOG.md"
+  mk "$k/ln" "$MB"; printf '%b' "$BF" > "$k/ln/CHANGELOG.md"; git -C "$k/ln" add -u
+  lid=$(git -C "$k/ln" hash-object -w CHANGELOG.md)
+  git -C "$k/ln" update-index --cacheinfo "120000,$lid,CHANGELOG.md" && git -C "$k/ln" commit -qm merge
+  ok_if "  ...a symbolic link holding the union means the gate" eval "! kb '$k/ln' CHANGELOG.md"
+  # A conflicted name with a ' in it isn't on the list, so it means the gate.
+  q=$k/quote; git init -q -b main "$q"
+  printf '%b' "$H" > "$q/CHANGELOG.md"; printf 'a\n' > "$q/it's.md"; commit "$q" init
+  git -C "$q" switch -qc feat; printf 'a\nfeat\n' > "$q/it's.md"; commit "$q" feat
+  git -C "$q" switch -q main; printf 'a\nbase\n' > "$q/it's.md"; commit "$q" base
+  git -C "$q" switch -q feat; hd "$q" > "$q.p0"; git -C "$q" --attr-source=main merge -q main >/dev/null 2>&1
+  printf 'a\nbase\nfeat\n' > "$q/it's.md"; git -C "$q" add -u && git -C "$q" commit -qm merge
+  ok_if "  ...a conflicted name with a quote, not on the list, means the gate" eval "! kb '$q' CHANGELOG.md"
+  # The first parent must be <P0>, the gated head, and the second <b0>, the
+  # base as noted before merging.
+  mk "$k/p0" "$MB"; res "$k/p0" "$BF"; git -C "$k/p0" rev-parse main~1 > "$k/p0.p0"
+  ok_if "  ...a first parent that isn't the gated head means the gate" eval "! kb '$k/p0' CHANGELOG.md"
+  mk "$k/b0" "$MB"; res "$k/b0" "$BF"; git -C "$k/b0" switch -q main; printf 'later\n' > "$k/b0/later.txt"; commit "$k/b0" later; git -C "$k/b0" switch -q feat
+  ok_if "  ...a second parent that isn't the base's noted tip means the gate" eval "! kb '$k/b0' CHANGELOG.md"
+  # An octopus merge: the keep-both merge's tree, with a third parent.
+  o=$k/oc; mk "$o" "$MB"; res "$o" "$BF"
+  git -C "$o" branch side main~1
+  oid=$(git -C "$o" commit-tree -p "$(cat "$o.p0")" -p main -p side -m octopus "HEAD^{tree}")
+  git -C "$o" reset -q --hard "$oid"
+  ok_if "  ...an octopus merge means the gate" eval "! kb '$o' CHANGELOG.md"
+  # A criss-cross: feat and main each merged the other's earlier commit, so
+  # they have two merge bases.
+  c=$k/cross; git init -q -b main "$c"
+  printf '%b' "$H" > "$c/CHANGELOG.md"; printf 'a\nb\nc\nd\ne\n' > "$c/notes.txt"; commit "$c" init
+  git -C "$c" switch -qc feat; printf 'A\nb\nc\nd\ne\n' > "$c/notes.txt"; commit "$c" f1
+  git -C "$c" switch -q main; printf 'a\nb\nc\nd\nE\n' > "$c/notes.txt"; commit "$c" m1
+  git -C "$c" merge -q --no-edit feat~0 >/dev/null 2>&1
+  printf '%b' "$MB" > "$c/CHANGELOG.md"; commit "$c" m2
+  git -C "$c" switch -q feat; git -C "$c" merge -q --no-edit main~2 >/dev/null 2>&1
+  printf '%b' '# Changelog\n\n## Unreleased\n\n- one\n- feat entry\n  feat line two\n\nEnd.\n' > "$c/CHANGELOG.md"; commit "$c" f2
+  hd "$c" > "$c.p0"; git -C "$c" --attr-source=main merge -q main >/dev/null 2>&1; res "$c" "$BF"
+  ok_if "  ...a criss-cross merge has two merge bases" test "$(git -C "$c" merge-base --all HEAD^1 HEAD^2 | wc -l | tr -d ' ')" = 2
+  ok_if "  ...and means the gate" eval "! kb '$c' CHANGELOG.md"
+else
+  echo "skip the keep-both scenarios: they need git 2.43 or later"
+fi
+
 echo "$((n - fails))/$n passed"
 [[ $fails -eq 0 ]]
