@@ -4,5 +4,6 @@
   "author": {
     "name": "John Brecht"
   },
-  "repository": "https://github.com/jbrecht/kit"
+  "repository": "https://github.com/jbrecht/kit",
+  "license": "MIT"
 }
