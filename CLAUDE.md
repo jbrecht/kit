@@ -2,7 +2,7 @@
 
 The `jbrecht` plugin marketplace and its one plugin, `kit`: the cores of the agents and skills shared by jbrecht's repos, and the hook that loads each repo's extensions. Consumers and collaborators read [README.md](README.md); the roster is [plugins/kit/README.md](plugins/kit/README.md).
 
-The design lives in rig, John's private setup repo: `docs/architecture.md` (layers 2 and 3, "Standards for shared agents", "To verify before migrating"). Ledgers for migrating an agent into kit live there too, in `docs/migration/`, because they quote private repos' agents. Don't copy them here: collaborators can read kit.
+The design lives in rig, John's private setup repo: `docs/architecture.md` (layers 2 and 3, "Standards for shared agents", "To verify before migrating"). Ledgers for migrating an agent into kit live there too, in `docs/migration/`, because they quote private repos' agents. Don't copy them here: kit is public.
 
 ## Releases
 
@@ -39,7 +39,7 @@ A role that passes is still written as a general brief, with each repo's specifi
 
 ## Writing cores
 
-- Write for whoever is driving: "the person you're working for", never "John". Jen and other collaborators run these agents.
+- Write for whoever is driving: "the person you're working for", never "John". Collaborators run these agents too.
 - Nothing about one repo goes in a core. It goes in that repo's extension.
 - Every agent core keeps the fallback line: "If no extension appears in your context but `.claude/kit/agents/<name>.md` exists, read it first."
 - Every skill includes its extension with `` !`cat "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/kit/skills/<name>.md" 2>/dev/null || true` ``: the same root the hook uses, the git top level of the session's working directory. Keep the `|| true`, or a repo without one breaks the skill, and keep the path inside the working directory, or Claude Code refuses the whole skill.

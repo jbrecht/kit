@@ -1,6 +1,6 @@
 # kit
 
-A private Claude Code plugin marketplace (`jbrecht`) holding one plugin, `kit`: the agents and skills shared by jbrecht's repos. What's in it: [plugins/kit/README.md](plugins/kit/README.md). What changed in each release: [CHANGELOG.md](CHANGELOG.md).
+A Claude Code plugin marketplace (`jbrecht`) holding one plugin, `kit`: the agents and skills shared by jbrecht's repos. What's in it: [plugins/kit/README.md](plugins/kit/README.md). What changed in each release: [CHANGELOG.md](CHANGELOG.md).
 
 ## Using kit in a repo
 
@@ -20,15 +20,14 @@ Commit this to the repo's `.claude/settings.json`:
 Committing it is what turns kit on for everyone, so the file must be tracked in git. If the repo ignores `.claude/settings.json`, un-ignore it and move personal permissions and hooks to `.claude/settings.local.json`, which stays ignored. kit skills include the repo's extensions with a `cat`, which Claude Code runs without asking (tested on 2.1.327 in its default permission mode). If a session refuses a kit skill's include, on an older Claude Code or a stricter permission setup, add `"permissions": { "allow": ["Bash(cat *)"] }`.
 
 Each person working in the repo then sets up once:
-1. **Git credentials Claude Code can use.** You need read access to `jbrecht/kit`. Run `gh auth login`, then `gh auth setup-git`. The second is required: without it, installing kit fails with `could not read Username`.
-2. **Trust the repo.** Until you do, Claude Code ignores the repo's `.claude/settings.json`, so it doesn't know about kit. Run `claude` in the repo from a terminal once and accept the dialog. Working in the repo from VS Code hasn't brought the dialog up, and `claude -p` in an untrusted repo warns "this workspace has not been trusted".
-3. **Install kit:** `claude plugin install kit@jbrecht --scope project` from the repo, or `/plugin` → kit → project scope. Trusting the repo doesn't install it, even on a machine that has never had kit. Until you do, `/plugin` shows kit with the error `Plugin "kit" not cached`. After the install:
+1. **Trust the repo.** Until you do, Claude Code ignores the repo's `.claude/settings.json`, so it doesn't know about kit. Run `claude` in the repo from a terminal once and accept the dialog. Working in the repo from VS Code hasn't brought the dialog up, and `claude -p` in an untrusted repo warns "this workspace has not been trusted".
+2. **Install kit:** `claude plugin install kit@jbrecht --scope project` from the repo, or `/plugin` → kit → project scope. Trusting the repo doesn't install it, even on a machine that has never had kit. Until you do, `/plugin` shows kit with the error `Plugin "kit" not cached`. After the install:
    - **Reload any VS Code window that was already open.** A new `claude` session in a terminal loads kit straight away, but chats in a VS Code window opened before the install don't show kit's `/kit:` commands until you run **Developer: Reload Window** from the command palette.
    - **Restore `.claude/settings.json` if the install rewrote it.** The install can reorder and reformat the file while keeping the same keys (seen on Claude Code 2.1.333). Run `git restore .claude/settings.json`, so `git diff .claude/settings.json` shows nothing.
 
 ### Just for you
 
-If the repo doesn't use kit, put the same JSON in `.claude/settings.local.json` instead, and check that git ignores that file. Then do steps 1 and 2 above, and install with `claude plugin install kit@jbrecht --scope local`. Nobody else working in the repo is affected. Reload any VS Code window that was already open, as in step 3. The install can rewrite `.claude/settings.local.json` the same way, but git ignores that file, so there's nothing to restore.
+If the repo doesn't use kit, put the same JSON in `.claude/settings.local.json` instead, and check that git ignores that file. Then trust the repo as in step 1 above, and install with `claude plugin install kit@jbrecht --scope local`. Nobody else working in the repo is affected. Reload any VS Code window that was already open, as in step 2. The install can rewrite `.claude/settings.local.json` the same way, but git ignores that file, so there's nothing to restore.
 
 ## Which kit you run
 
@@ -67,7 +66,7 @@ After a major release, make the extension changes its changelog entry names, in 
 
 ### If an upgrade doesn't land
 
-First check that the repo is trusted ([step 2](#for-everyone-in-the-repo)). Then check that nothing still pins a `ref`:
+First check that the repo is trusted ([step 1](#for-everyone-in-the-repo)). Then check that nothing still pins a `ref`:
 ```bash
 jq '.jbrecht.source' ~/.claude/plugins/known_marketplaces.json
 ```
@@ -82,7 +81,7 @@ jq '.plugins["kit@jbrecht"][] | {projectPath, gitCommitSha}' ~/.claude/plugins/i
   f=~/.claude/plugins/installed_plugins.json; cp "$f" "$f.bak"
   jq --arg p /path/that/is/gone '.plugins["kit@jbrecht"] |= map(select(.projectPath != $p))' "$f.bak" > "$f"
   ```
-- **No entry for the repo** means no kit there, whatever its settings say. Install it from the repo ([step 3](#for-everyone-in-the-repo)).
+- **No entry for the repo** means no kit there, whatever its settings say. Install it from the repo ([step 2](#for-everyone-in-the-repo)).
 - **An entry's `gitCommitSha` may not be what that repo's sessions run.** Sessions in one repo have run a newer kit than their entry showed. Trust the skill's base directory over the entry.
 
 Then, if the repo's entry is still behind after 10 minutes:
@@ -113,3 +112,7 @@ python3 ~/dev/kit/tools/agent-costs.py --repo ~/dev/myrepo --since 2026-12-01 --
 - **The defaults** are the checkout holding the working directory and the last seven days. `--json` prints the same figures as JSON.
 
 It reads only local files, writes nothing but its output and runs no other program. Its output holds numbers, agent and tool names, model ids, short session ids and the checkout paths it searched, never text from a transcript.
+
+## License
+
+kit is released under the MIT license: see [LICENSE](LICENSE).
