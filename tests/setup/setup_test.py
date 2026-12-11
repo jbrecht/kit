@@ -7,14 +7,17 @@ responses in recorded/ (generic names, shaped from a live run), and checks the s
 prints. Every run goes through an audit hook that fails it on a write, a removal, a socket or any
 program but git, gh and Python, and each case checks the repo's files and .git are unchanged.
 
-  tests/setup/run.sh        (runs this with $PYTHON, or python3)
+  tests/setup/run.sh        (runs this with $PYTHON, or python3; each test in a pool of processes)
 """
 from __future__ import annotations
 
+import concurrent.futures
 import copy
 import hashlib
 import importlib.util
+import io
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -223,10 +226,16 @@ class Repo:
         keys = {"setupMd": ".claude/kit/skills/setup.md", "owners1": ".github/CODEOWNERS", "owners2": "CODEOWNERS",
                 "owners3": "docs/CODEOWNERS", "specJson": ".spec.json", "workflow": ".github/workflows/spec.yml",
                 "doIssue": ".claude/kit/skills/do-issue.md", "claudeMd": "CLAUDE.md"}
-        for k, rel in keys.items():
-            res = subprocess.run(["git", "-C", self.top, "show", "HEAD:" + rel], capture_output=True)
-            repo[k] = None if res.returncode else {"byteSize": len(res.stdout), "isTruncated": False,
-                                                   "text": res.stdout.decode()}
+        out = subprocess.run(["git", "-C", self.top, "cat-file", "--batch"], capture_output=True, check=True,
+                             input="".join("HEAD:%s\n" % rel for rel in keys.values()).encode()).stdout
+        for k in keys:
+            header, out = out.split(b"\n", 1)
+            if header.endswith(b" missing"):
+                repo[k] = None
+                continue
+            size = int(header.split()[2])
+            text, out = out[:size], out[size + 1:]
+            repo[k] = {"byteSize": size, "isTruncated": False, "text": text.decode()}
         return r
 
     @property
@@ -1931,5 +1940,62 @@ class Units(unittest.TestCase):
             self.assertIn(words, text[start:])
 
 
+class Lines(io.StringIO):
+    def writeln(self, s=""):
+        self.write(s + "\n")
+
+
+def run_one(test_id):
+    """One test, in a worker process: its outcome as a character, whether it passed, and unittest's report."""
+    result = unittest.TextTestResult(Lines(), True, 0)
+    unittest.defaultTestLoader.loadTestsFromName(test_id, sys.modules[__name__]).run(result)
+    result.printErrors()
+    counts = [len(x) for x in (result.failures, result.errors, result.skipped, result.expectedFailures,
+                               result.unexpectedSuccesses)]
+    fails, errors, skips, expected, unexpected = counts
+    mark = next((m for m, n in zip("EFuxs", (errors, fails, unexpected, expected, skips)) if n), ".")
+    return mark, result.wasSuccessful(), counts, result.stream.getvalue()
+
+
+COUNTED = ("failures", "errors", "skipped", "expected failures", "unexpected successes")
+
+
+def run_parallel(jobs):
+    """Each test in a pool of worker processes; prints as unittest does and returns the exit code."""
+    def ids(suite):
+        for t in suite:
+            yield from ids(t) if isinstance(t, unittest.TestSuite) else [t.id().split(".", 1)[1]]
+    tests = list(ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
+    jobs = min(jobs, len(tests))
+    start, reports, counts, ok = time.time(), {}, [0] * len(COUNTED), True
+    ctx = multiprocessing.get_context("spawn")
+    with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=ctx) as pool:
+        futures = {pool.submit(run_one, t): t for t in tests}
+        for f in concurrent.futures.as_completed(futures):
+            try:
+                mark, passed, n, text = f.result()
+            except Exception as e:      # a worker that dies takes the tests running or queued beside it too
+                mark, passed, n = "E", False, [0, 1, 0, 0, 0]
+                text = "%s\nERROR: %s\n%s\nits worker process failed: %s: %s\n\n" % (
+                    "=" * 70, futures[f], "-" * 70, type(e).__name__, e)
+            sys.stderr.write(mark)
+            sys.stderr.flush()
+            ok, reports[futures[f]] = ok and passed, text
+            counts = [a + b for a, b in zip(counts, n)]
+    sys.stderr.write("\n" + "".join(reports[t] for t in tests))
+    sys.stderr.write("-" * 70 + "\nRan %d tests in %.3fs (%d processes)\n\n" % (len(tests), time.time() - start, jobs))
+    extra = ", ".join("%s=%d" % kv for kv in zip(COUNTED, counts) if kv[1])
+    sys.stderr.write(("OK" if ok else "FAILED") + (" (%s)" % extra if extra else "") + "\n")
+    return 0 if ok else 1
+
+
 if __name__ == "__main__":
-    unittest.main(verbosity=1)
+    # With no test names, each test runs in a pool of processes, one per CPU it may use unless --jobs says
+    # otherwise; named tests, or --jobs 1, run one at a time in this process.
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    args, jobs = sys.argv[1:], cpus or 1
+    if args[:1] == ["--jobs"] and len(args) > 1 and args[1].isdigit() and int(args[1]) > 0:
+        args, jobs = args[2:], int(args[1])
+    if args or jobs == 1:
+        unittest.main(argv=sys.argv[:1] + args, verbosity=1)
+    sys.exit(run_parallel(jobs))
