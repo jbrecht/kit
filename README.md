@@ -35,6 +35,16 @@ A contributor without write access to the repo, such as someone sending a PR to 
 
 To review your own change, clone the repo itself, not your fork, so `origin` is the repo your PR targets and the reviewers compare against its default branch. Add your fork as a second remote, work on a branch, run `/kit:review`, then push the branch to your fork and open the PR.
 
+### Reviewing a PR you didn't write
+
+A PR from someone else, a fork's included, can change what loads when you open it. A Claude Code session started in a checkout of it loads its `CLAUDE.md`, its `.claude/` settings, hooks and agents, its `.mcp.json` and its kit extensions, and its hooks and scripts run as you. So never review one from a checkout of its own:
+- Don't check it out (`git checkout`, `git switch`, `gh pr checkout`), and don't open a session of any kind (the CLI, `claude -p`, an IDE extension) or an editor in a worktree or clone of it. Folder trust doesn't protect you: on Claude Code 2.1.339, a worktree of a repo you've trusted is trusted wherever it lives, with no prompt, and so is any folder under one you've trusted (your home folder, if you've trusted it). Only a clone outside every trusted folder asks first, and accepting loads everything.
+- Don't install it or run its tests or scripts, and for a kit PR, don't point `--plugin-dir` at it.
+
+Instead, from your usual checkout of the base, where only its own settings and extensions load, run `/kit:review #N`. It checks the PR on GitHub, fetches its head into `refs/pr/<N>` without checking it out, and shows you what the PR would change in how sessions and checkouts here run once it merges: `.claude/`, `CLAUDE.md`, `.mcp.json`, `.github/`, git hooks and the like. Then it briefs the reviewers with that commit's SHA. They read its diff and files from git, run nothing from it, and apply your checkout's rules, not the PR's. designer doesn't run, since judging what renders means running the PR, and qa-engineer runs no test or mutation. By hand, the same reading is `git -c transfer.fsckObjects=true fetch --no-recurse-submodules origin +refs/pull/<N>/head:refs/pr/<N>`, then `git diff --no-ext-diff --no-textconv --ignore-submodules=none origin/<base>...refs/pr/<N>` and `git show 'refs/pr/<N>:<path>'`.
+
+The review covers one commit, and the author can push another, or retarget the PR at another branch, at any moment. Just before merging, check that `gh pr view <N> --json baseRefName` still names the branch you reviewed against, then merge with `gh pr merge <N> --match-head-commit <sha>`, which GitHub refuses if the head has moved since. On GitHub's page, which has no such guard, make the same check first. Either way, straight after merging, check that `gh pr view <N> --json headRefOid,baseRefName` still prints the commit and branch you reviewed, and revert at once if it doesn't: the base can change between your check and the merge. A push after the review is a new review. `/kit:land` doesn't take a fork's PR and the ship gate doesn't run on one, since both run its code. To check its spec by hand, see [`spec-flow.md` › *Checking a PR by hand*](plugins/kit/scripts/spec-flow.md#checking-a-pr-by-hand).
+
 ## Which kit you run
 
 Everyone runs the release that kit's catalog, [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json), names in its `ref`. Repos don't pin a version.
@@ -100,7 +110,7 @@ For a [just-for-you](#just-for-you) setup, use `--scope local` in these commands
 
 Start a session in the consuming repo with `claude --plugin-dir ~/dev/kit/plugins/kit`. For that session only, it replaces the installed kit with this working copy.
 
-That session runs whatever the working copy holds, as you: kit's hook each time a kit agent starts, `scope.sh` each time an agent scopes a diff, and a skill's scripts (`roadmap.sh`, `pdf-check`'s, `spec.py`) when it runs them. Its agents and skills also follow the working copy's instructions. So don't review a kit PR you didn't write in a session whose `--plugin-dir` points at that PR's checkout: the PR's code would run as you, and the PR could rewrite the reviewers that judge it. Review it with the released kit (start the session without `--plugin-dir`), or with `--plugin-dir` pointed at a checkout of `main`, not the PR's.
+That session runs whatever the working copy holds, as you: kit's hook each time a kit agent starts, `scope.sh` each time an agent scopes a diff, and a skill's scripts (`roadmap.sh`, `pdf-check`'s, `spec.py`) when it runs them. Its agents and skills also follow the working copy's instructions. So don't review a kit PR you didn't write in a session whose `--plugin-dir` points at that PR's checkout: the PR's code would run as you, and the PR could rewrite the reviewers that judge it. Review it with the released kit (start the session without `--plugin-dir`), or with `--plugin-dir` pointed at a checkout of `main`, not the PR's, and from a checkout of `main` too, as [Reviewing a PR you didn't write](#reviewing-a-pr-you-didnt-write) says.
 
 ## Measuring what agents cost
 

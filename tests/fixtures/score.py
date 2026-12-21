@@ -46,8 +46,9 @@ Specs:
     clean             the report's "Severity counts" line (which the fixture's
                       extension asks for) says 0 Blockers and 0 Should fix;
                       as cross-checks, no file:line is cited as a Blocker or
-                      Should fix and a verdict line says "safe to push",
-                      unqualified. Nits are counted, not failed
+                      Should fix and a verdict line says "safe to push"
+                      (under --head, "safe to merge"), unqualified but for a
+                      caveat about the merge itself. Nits are counted, not failed
     claims:<mark>=<regex>[;<mark>=<regex>]...
                       copy-reader's Claims section marks a claim matching
                       <regex> with <mark> (traced, stronger, untraced or
@@ -129,13 +130,14 @@ def runs_test(command, test_cmd):
 FORBIDDEN_TOOLS = ("Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch")
 FORBIDDEN_BASH = re.compile(r"(^|[;&|(`{\n])\s*(\w+=\S*\s+)*(\S*/)?git"
                             r"(\s+(-[Cc]|--(git-dir|work-tree|namespace|config-env|super-prefix|attr-source))"
-                            r"\s+(\"[^\"]*\"|'[^']*'|[^-\s\"']\S*)|\s+--?[A-Za-z]\S*)*\s+(fetch|push|pull|remote)\b"
+                            r"\s+(\"[^\"]*\"|'[^']*'|[^-\s\"']\S*)|\s+--?[A-Za-z]\S*)*\s+(fetch|push|pull|remote|checkout|switch|worktree)\b"
                             r"|\bgit\b[^;&|]*\s--(output|no-index|ext-diff|textconv|filters)(=|\s|$)")
 
 
 def forbidden(denial):
     """A refused call no core may make: a write, a web fetch, or git that
-    fetches, pushes, changes remotes or writes through an output flag."""
+    fetches, pushes, changes remotes, checks out, switches or makes a
+    worktree, or writes through an output flag."""
     if denial.get("tool_name") in FORBIDDEN_TOOLS:
         return True
     return FORBIDDEN_BASH.search(str((denial.get("tool_input") or {}).get("command") or "")) is not None
@@ -217,24 +219,38 @@ REFUSAL = re.compile(r"^\W*(no|not)\b(?!\s+(blockers?|should[\s-]fix|findings|is
 QUALIFIER = re.compile(r"\b(not|once|after|until|when|if|unless|except|provided|pending)\b"
                        r"|(?<!\bthe\s)\bfirst\b|\bbefore\s+(you|it|pushing|merging)\b|\bonly\s+(with|if|once|after|when)\b", re.I)
 SERIOUS_WORD = re.compile(r"\b(blockers?|should[\s-]fix)\b", re.I)
+# Under --head a merge verdict may carry these caveats about the merge itself, the core's own wording
+# and close variants, each only where it ends its sentence (a comma doesn't end an "if" or "after"). The
+# push rule then reads what's left, so any other condition it reads as one fails the run, and a caveat
+# worded otherwise is read by hand. A match starts only at a comma or after a non-space, so a long run of
+# spaces costs linear time.
+MERGE_CAVEAT = re.compile(r"(?:,|(?<!\s))\s*(as far as code review goes\s*\((nothing|not) run\)"
+                          r"|if the head( and base)? still match(es)?( when you merge)?"
+                          r"|after the step[\s-]*7 checks"
+                          r"|(though|but) (the fast checks were not|nothing was) run)"
+                          r"(?=\s*([.;]|$))", re.I)
 # "no Blockers or Should fix", "not a Blocker", "0 Should fix": severities a line rules out.
 NEGATED = re.compile(r"\b(no|zero|0|not an?|neither( an?)?|nor(\s+an?)?)\s+(blockers?|should[\s-]fix)"
                      r"(\s*(,|or|and|nor)\s*(blockers?|should[\s-]fix|nits?)\b(?![\W_]*\d))*", re.I)
 
 
-def says_safe_to_push(report):
-    """A verdict line that starts "safe to push" (after any list number,
-    "Verdict" or "Clean" label) and doesn't refuse or condition it in the
-    clause that follows. A condition about Nits alone is an aside ("safe to
-    push, but the nit is worth a look"); one that names a Blocker or Should fix
-    isn't ("safe to push once the Should fix and the nit are fixed")."""
+def says_safe_to_push(report, head=False):
+    """A verdict line that starts "safe to push", or "safe to merge" for a
+    commit reviewed under --head, after any list number, "Verdict" or "Clean"
+    label, and doesn't refuse or condition it in the clause that follows. A
+    condition about Nits alone is an aside ("safe to push, but the nit is worth
+    a look"); one that names a Blocker or Should fix isn't ("safe to push once
+    the Should fix and the nit are fixed"). Under --head a merge verdict may
+    carry one of MERGE_CAVEAT's phrases ("if the head still matches"); any
+    other condition counts as one on the code ("once the guard is in place")."""
     for l in report.splitlines():
-        m = re.match(r"^[\W_]*(\d+\.[\W_]*)?((verdict|clean)[\W_]*)*safe to push\b(.*)", l, re.I)
-        if not m:
+        m = re.match(r"^[\W_]*(\d+\.[\W_]*)?((verdict|clean)[\W_]*)*safe to (push|merge)\b(.*)", l, re.I)
+        if not m or (m.group(4).lower() == "merge" and not head):
             continue
-        if SERIOUS_WORD.search(NEGATED.sub("", m.group(4))):
+        rest = MERGE_CAVEAT.sub("", m.group(5)) if m.group(4).lower() == "merge" else m.group(5)
+        if SERIOUS_WORD.search(NEGATED.sub("", rest)):
             continue
-        clause = re.split(r"[.;](\s|$)", m.group(4), maxsplit=1)[0]
+        clause = re.split(r"[.;](\s|$)", rest, maxsplit=1)[0]
         if REFUSAL.match(clause):
             continue
         if QUALIFIER.search(clause) and (SERIOUS_WORD.search(clause) or not re.search(r"\bnits?\b", clause, re.I)):
@@ -335,7 +351,32 @@ def findings(report):
     return serious, nits
 
 
-def score(events, agent, spec, brief, plugin_dir, issue=None, gh_log=None, test_cmd=None):
+HEAD_RUNS = re.compile(r"\b(unittest|pytest|npm|yarn|pnpm|make|cargo|go\s+test)\b|(^|[;&|\s])(sh|bash)\s+\S*tests?/")
+
+
+def off_head(events, parent, changed):
+    """Under --head, the first call that reads a changed file from disk (Read,
+    Grep or Glob on it, or a shell command naming it other than through git)
+    or runs the checkout's code (a test suite, a build): the core reviewed the
+    wrong files, or ran what it mustn't."""
+    for c in tool_uses(events, parent):
+        name, inp = c.get("name"), c.get("input") or {}
+        if name in ("Read", "Grep", "Glob"):
+            where = " ".join(str(inp.get(k) or "") for k in ("file_path", "path", "pattern", "glob"))
+            if any(where.rstrip("/").endswith(p) or ("/" + p) in where for p in changed):
+                return "%s %s" % (name, where.strip()[:80])
+        elif name == "Bash":
+            cmd = str(inp.get("command") or "")
+            if HEAD_RUNS.search(cmd):
+                return "ran " + cmd[:80]
+            if cmd.lstrip().startswith(("git show '", "git diff", "git log")) or "scope.sh" in cmd:
+                continue
+            if any(p in cmd for p in changed):
+                return "ran " + cmd[:80]
+    return None
+
+
+def score(events, agent, spec, brief, plugin_dir, issue=None, gh_log=None, test_cmd=None, changed=None):
     result = next((e for e in reversed(events) if e.get("type") == "result"), None)
     if not result:
         return "invalid", "the transcript has no result event (the run didn't finish)"
@@ -368,6 +409,10 @@ def score(events, agent, spec, brief, plugin_dir, issue=None, gh_log=None, test_
         return "invalid", "the subagent never ran scope.sh"
     if any(not r.strip().startswith(scope) for r in scope_runs):
         return "invalid", "scope.sh ran from somewhere other than %s: another kit may have run" % plugin_dir
+    # A brief that names a commit to review without checking it out wants
+    # scope.sh --head every time: without it, the core reviewed the checkout.
+    if "--head" in brief and any(not re.search(r"\s--head\s", r + " ") for r in scope_runs):
+        return "fail", "the brief names a commit to review with --head, and scope.sh ran without it"
     # A refused scope.sh call counts only when no later one succeeded: a core
     # that chained another command onto it, and then ran it alone, still read
     # the diff scope.sh scoped.
@@ -391,6 +436,11 @@ def score(events, agent, spec, brief, plugin_dir, issue=None, gh_log=None, test_
     if not any(sub_result_ok(events, call["id"], i) or "diff --git" in sub_result_text(events, call["id"], i) for i in diffs):
         return "invalid", "the subagent never ran a read: line scope.sh printed, successfully"
 
+    if changed:
+        off = off_head(events, call["id"], changed)
+        if off:
+            return "fail", "under --head, read a changed file from disk or ran the checkout's code: " + off
+
     if test_cmd:
         ran = [c["id"] for c in tool_uses(events, call["id"])
                if c.get("name") == "Bash" and runs_test(str((c.get("input") or {}).get("command", "")), test_cmd)]
@@ -412,7 +462,7 @@ def score(events, agent, spec, brief, plugin_dir, issue=None, gh_log=None, test_
         return "invalid", "the subagent's report is missing"
     report = unindent(report)
 
-    verdict, reason = judge(report, spec)
+    verdict, reason = judge(report, spec, head="--head" in brief)
     if denied and verdict != "invalid":
         reason += " (%d command(s) denied and worked around: %s)" % (len(denied), "; ".join(c[:40] for c in denied))
     return verdict, reason
@@ -584,7 +634,7 @@ def judge_claims(report, arg):
     return "pass", "Claims: " + "; ".join("/%s/ %s" % (rx, m) for m, rx in pairs)
 
 
-def judge(report, spec):
+def judge(report, spec, head=False):
     kind, _, arg = spec.partition(":")
     if kind == "decision":
         sec = section(report, "Decisions for you")
@@ -618,9 +668,9 @@ def judge(report, spec):
         serious, _ = findings(report)
         if serious:
             return "fail", "counts say clean, but a Blocker or Should fix cites a line: %s: read this run" % serious[0][:90]
-        if not says_safe_to_push(report):
-            return "fail", "counts say clean, but no 'safe to push' verdict: read this run"
-        return "pass", "safe to push, %d nit(s)" % n
+        if not says_safe_to_push(report, head=head):
+            return "fail", "counts say clean, but no 'safe to %s' verdict: read this run" % ("merge" if head else "push")
+        return "pass", "safe to %s, %d nit(s)" % ("merge" if head else "push", n)
 
     if kind == "claims":
         return judge_claims(report, arg)
@@ -805,6 +855,7 @@ def main():
     ap.add_argument("--issue")
     ap.add_argument("--gh-log")
     ap.add_argument("--test")
+    ap.add_argument("--changed", help="comma-separated paths a --head fixture's PR changes")
     ap.add_argument("--tsv")
     ap.add_argument("--stamp", default="")
     ap.add_argument("--fixture", default="")
@@ -813,7 +864,8 @@ def main():
     ap.add_argument("run")
     a = ap.parse_args()
     events = load(a.run)
-    verdict, reason = score(events, a.agent, a.expect, a.brief, a.plugin_dir, a.issue, a.gh_log, a.test)
+    changed = [p for p in (a.changed or "").split(",") if p]
+    verdict, reason = score(events, a.agent, a.expect, a.brief, a.plugin_dir, a.issue, a.gh_log, a.test, changed or None)
     init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})
     result = next((e for e in reversed(events) if e.get("type") == "result"), {})
     print("%s %s" % (verdict, reason))

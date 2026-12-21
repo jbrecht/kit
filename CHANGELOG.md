@@ -2,6 +2,12 @@
 
 Each release says what changed and which extension headings a repo may need to add, rename or move. Every repo runs the release that kit's catalog names, so when it moves, read every entry between the old tag and the new one.
 
+## Unreleased
+
+- `/kit:review #N` reviews a PR someone else wrote, a fork's included, from a checkout of the base, without checking it out (#240). It fetches the PR's head into `refs/pr/<N>`, pins it to the commit GitHub names, shows what the PR would change in how sessions and checkouts run once merged, and briefs the reviewers with `scope.sh --head <sha>`. The five reviewers that read a diff (code-reviewer, security-reviewer, trust-safety-reviewer, copy-reader, qa-engineer) read that commit's files only from git, through `scope.sh`'s new `file:` lines, run nothing from it, and apply the base's `CLAUDE.md` and extensions, not the PR's. designer and the ship gate don't run, and qa-engineer runs no test or mutation. code-reviewer's verdict under `--head` reads "safe to merge at `<sha>` as far as code review goes (nothing run)", since the commit isn't the person's to push and no check ran. The README's *Reviewing a PR you didn't write* says why a checkout, worktree or clone of the PR isn't safe (a worktree of a trusted repo is trusted wherever it lives), and, before merging, to check the PR still targets the branch reviewed and merge with `--match-head-commit`, then check the head and base again; an author's push is a new review. Before, nothing in kit could review a fork's PR: code-reviewer and `kit:land` said not to. `tests/fixtures/` adds a `pr-head` fixture, so a full paid run is nine fixtures. In every `scope.sh` run, not only under `--head`, a Unicode line or paragraph separator or a NEL from the repo now prints as `?`, since a reader can take one for a line break.
+
+Extension headings: none change.
+
 ## v1.12.0
 
 - `roadmap.sh open` prints the repo's Roadmap Project's URL and has `gh` open it in your browser, so a caller doesn't have to parse `roadmap.sh project`'s output; `--no-browser` only prints the URL (#237). gh picks the browser on each platform and honours `GH_BROWSER` and `BROWSER`. `project`'s output is unchanged.
