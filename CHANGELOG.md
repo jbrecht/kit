@@ -8,6 +8,10 @@ Each release says what changed and which extension headings a repo may need to a
 
 Extension headings: none change.
 
+## v1.12.1
+
+- `/kit:spec-slice` keeps the ID a target gives a rule when it slices that rule into one spec rule, and `/kit:spec-slice`, `/kit:spec-change` and `/kit:spec-merge`'s renumbering reserve the target's IDs until their rules are sliced (#272). Before, a slice picked each rule's ID from the spec, the archive and the changes in flight alone, so target `EVT-7` could become spec `EVT-3` while target `EVT-3` still waited to be sliced, and the same ID then meant two rules depending on where you read it. `scripts/spec-flow.md` › *Three layers* now says a target may number its rules: a heading or list item in a target file, outside a code block, that starts with an ID in the spec's form followed by `:` gives that ID to its rule. A slice keeps the ID for the one Added rule a target rule becomes when the spec, the archive and the changes in flight don't hold it, no other target rule has it, and its prefix is the prefix of the spec file the rule goes in. Otherwise, as when the slice splits one target rule into several, it picks new IDs, higher than the target ID they replace when they share its prefix, and names that ID, in its proposal and in the issue, as it does for a target rule that modifies a spec rule. Any other new ID, from a slice or from `/kit:spec-change`, skips every ID the target gives a rule, and so does `/kit:spec-merge` when a refusal makes it renumber, since the next free ID `spec.py` names may be reserved. Both read only the target's IDs for this, never its rules. A target without IDs changes nothing. No extension heading changes.
+
 ## v1.12.0
 
 - `roadmap.sh open` prints the repo's Roadmap Project's URL and has `gh` open it in your browser, so a caller doesn't have to parse `roadmap.sh project`'s output; `--no-browser` only prints the URL (#237). gh picks the browser on each platform and honours `GH_BROWSER` and `BROWSER`. `project`'s output is unchanged.
