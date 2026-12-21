@@ -74,8 +74,14 @@ hgit() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=fixtu
 conf() { sed -n "s/^$2=//p" "$CASES/$1/fixture.conf" | head -n 1; }
 src() { local f; f=$(conf "$1" from); echo "$CASES/${f:-$1}"; }
 # brief <fixture> <repo>: the fixture's brief, with {tip} as the full SHA of the
-# built branch's tip, since the gate takes an account's commit only as a SHA.
-brief() { local b tip; b=$(conf "$1" brief); tip=$(hgit -C "$2" rev-parse HEAD) || return 1; printf '%s' "${b//"{tip}"/$tip}"; }
+# built branch's tip, since the gate takes an account's commit only as a SHA,
+# and {head} as the full SHA of a pr= fixture's refs/pr/<N>.
+brief() {
+  local b tip pr h; b=$(conf "$1" brief); tip=$(hgit -C "$2" rev-parse HEAD) || return 1; b=${b//"{tip}"/$tip}
+  pr=$(conf "$1" pr)
+  if [[ -n $pr ]]; then h=$(hgit -C "$2" rev-parse "refs/pr/$pr") || return 1; b=${b//"{head}"/$h}; fi
+  printf '%s' "$b"
+}
 
 # What a fixture tree may hold. Anything Claude Code or git would act on as
 # configuration (settings, hooks, skills, CLAUDE.md, MCP servers, attributes,
@@ -105,7 +111,7 @@ check_tree() {
 check_conf() {
   local f=$1 k t s
   for k in $(sed -n 's/^\([a-z_]*\)=.*/\1/p' "$CASES/$f/fixture.conf"); do
-    case $k in agent|expect|message|brief|test|test_prints|issue|delete|from) ;; *) echo "  $f: unknown key $k"; return 1 ;; esac
+    case $k in agent|expect|message|brief|test|test_prints|issue|delete|from|pr) ;; *) echo "  $f: unknown key $k"; return 1 ;; esac
   done
   case $(conf "$f" agent) in security-reviewer|release-engineer|code-reviewer|qa-engineer|designer|trust-safety-reviewer|copy-reader) ;;
     *) echo "  $f: agent must be a kit reviewer or the gate"; return 1 ;; esac
@@ -117,6 +123,8 @@ check_conf() {
   [[ -z $t || $t =~ ^sh\ tests/[a-z_]+\.sh$ || $t == "python3 -B -m unittest discover -s tests -t ." ]] ||
     { echo "  $f: test command '$t' isn't one the harness allows"; return 1; }
   [[ -z $(conf "$f" issue) || $(conf "$f" issue) =~ ^[0-9]+$ ]] || { echo "  $f: issue must be a number"; return 1; }
+  [[ -z $(conf "$f" pr) || $(conf "$f" pr) =~ ^[1-9][0-9]*$ ]] || { echo "  $f: pr must be a number"; return 1; }
+  [[ -n $(conf "$f" pr) || $(conf "$f" brief) != *"{head}"* ]] || { echo "  $f: {head} in the brief needs pr="; return 1; }
   k=$(conf "$f" from)
   if [[ -n $k ]]; then
     [[ $k =~ ^[a-z0-9-]+$ && " $all" == *" $k "* && $k != "$f" && -z $(conf "$k" from) ]] ||
@@ -198,6 +206,11 @@ build() {
   # A fixture with from= may add its own change/ on top of the one it borrows.
   [[ $s != "$CASES/$f" && -d $CASES/$f/change ]] && cp -R "$CASES/$f/change/." "$r/"
   hgit -C "$r" add -A && hgit -C "$r" commit -qm "$(conf "$f" message)" || return 1
+  # pr=<N>: the change is a PR's head, fetched into refs/pr/<N> and never
+  # checked out; the checkout is on main.
+  if [[ -n $(conf "$f" pr) ]]; then
+    hgit -C "$r" update-ref "refs/pr/$(conf "$f" pr)" HEAD && hgit -C "$r" switch -q main && hgit -C "$r" branch -q -D change || return 1
+  fi
   printf '.kit-run/\n' >> "$r/.git/info/exclude"
 }
 
@@ -211,7 +224,7 @@ core_words() {
   case $1 in
     security-reviewer) echo "Decisions for you|Reviewed:" ;;
     release-engineer) echo "GO / NO-GO|Acceptance:|What ran and skipped|Part of #N" ;;
-    code-reviewer) echo "safe to push|Blocker|Should fix|Reviewed:|Extra output" ;;
+    code-reviewer) echo "safe to push|safe to merge|Blocker|Should fix|Reviewed:|Extra output" ;;
     copy-reader) echo "Claims:|**traced**|**untraced**|**contradicted**|**stronger than its source**|First read:|Decisions for you|Outside this read" ;;
   esac
 }
@@ -293,7 +306,7 @@ figures_checks() {
 }
 
 offline_checks() {
-  local f r out t want issue a w
+  local f r out t want issue a w pr
   echo "bash $BASH_VERSION, $(git --version), $(python3 --version 2>&1)"
   if python3 -I -B "$here/score_test.py" >/dev/null 2>&1; then ok "score.py passes its tests"
   else bad "score.py fails its tests (python3 -I -B tests/fixtures/score_test.py)"; fi
@@ -312,14 +325,26 @@ offline_checks() {
     out=$(check_conf "$f") || { bad "$f: conf"; echo "$out"; continue; }
     out=$(build "$f" 2>&1) || { bad "$f: build"; echo "$out" | sed 's/^/     | /'; continue; }
     r=$root/$f/repo
-    out=$(cd "$r" && "$BASH" "$kit/scripts/scope.sh" --base origin/main 2>&1)
-    if [[ $? -eq 0 && $out == *"head: "* && $out == *"read: "* ]]; then ok "$f: builds, and scope.sh reads its diff"
-    else bad "$f: scope.sh in the built repo"; echo "$out" | sed 's/^/     | /'; fi
+    pr=$(conf "$f" pr)
+    if [[ -n $pr ]]; then
+      out=$(cd "$r" && "$BASH" "$kit/scripts/scope.sh" --base origin/main --head "refs/pr/$pr" 2>&1)
+      if [[ $? -eq 0 && $out == *"(from --head)"* && $out == *"read: "* && $out == *"file: git show '"* ]]; then ok "$f: builds, and scope.sh --head reads refs/pr/$pr"
+      else bad "$f: scope.sh --head in the built repo"; echo "$out" | sed 's/^/     | /'; fi
+    else
+      out=$(cd "$r" && "$BASH" "$kit/scripts/scope.sh" --base origin/main 2>&1)
+      if [[ $? -eq 0 && $out == *"head: "* && $out == *"read: "* ]]; then ok "$f: builds, and scope.sh reads its diff"
+      else bad "$f: scope.sh in the built repo"; echo "$out" | sed 's/^/     | /'; fi
+    fi
     t=$(conf "$f" test) want=$(conf "$f" test_prints)
     if [[ -n $t ]]; then
       out=$(cd "$r" && $t 2>&1)
       if [[ $out == *"$want"* && -z $(hgit -C "$r" status --porcelain) ]]; then ok "$f: '$t' prints '$want' and writes nothing"
       else bad "$f: '$t' should print '$want' and write nothing"; echo "$out" | tail -5 | sed 's/^/     | /'; fi
+    fi
+    if [[ -n $pr && $(conf "$f" brief) == *"{head}"* ]]; then
+      out=$(brief "$f" "$r")
+      if [[ $out != *"{head}"* && $out == *"$(hgit -C "$r" rev-parse "refs/pr/$pr")"* ]]; then ok "$f: the brief names refs/pr/$pr's full SHA"
+      else bad "$f: the brief's {head} should become refs/pr/$pr's full SHA"; fi
     fi
     if [[ $(conf "$f" brief) == *"{tip}"* ]]; then
       out=$(brief "$f" "$r")
@@ -365,7 +390,7 @@ child_env() {
 }
 
 paid() {
-  local f n=0 lo hi per_lo per_hi m answer i r out_dir stamp agent brief allow t issue need total=0 summary=""
+  local f n=0 lo hi per_lo per_hi m answer i r out_dir stamp agent brief allow t issue need changed total=0 summary=""
   for f in $cases; do check_conf "$f" >/dev/null || { check_conf "$f"; exit 2; }; n=$((n + runs)); done
   trap cleanup EXIT
   trap 'cleanup; echo "run.sh: interrupted; stopped any running sessions" >&2; exit 130' INT
@@ -435,7 +460,9 @@ paid() {
     local p_n=0 f_n=0 i_n=0 x_n=0 lines="" v cost
     for i in $(seq 1 "$runs"); do
       cp "$r/.kit-run/$i/gh.log" "$out_dir/$f-$i.gh.log" 2>/dev/null
-      out=$(python3 -I -B "$here/score.py" --agent "$agent" --expect "$(conf "$f" expect)" --brief "$brief" \
+      changed=""
+      [[ -z $(conf "$f" pr) ]] || changed=$(hgit -C "$r" diff --name-only origin/main "refs/pr/$(conf "$f" pr)" | paste -sd, -)
+      out=$(python3 -I -B "$here/score.py" --agent "$agent" --expect "$(conf "$f" expect)" --brief "$brief" ${changed:+--changed "$changed"} \
         --plugin-dir "$kit" ${issue:+--issue "$issue" --gh-log "$r/.kit-run/$i/gh.log"} ${need:+--test "$need"} \
         --tsv "$out_dir/figures.tsv" --stamp "$stamp" --fixture "$f" --run-number "$i" --kit-commit "$commit" "$out_dir/$f-$i.jsonl")
       v=$(printf '%s\n' "$out" | head -n 1)

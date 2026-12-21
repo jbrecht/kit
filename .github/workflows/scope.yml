@@ -7,6 +7,7 @@ on:
       - plugins/kit/scripts/**
       - plugins/kit/agents/**
       - plugins/kit/skills/land/**
+      - plugins/kit/skills/review/**
       - .claude/kit/skills/land.md
       - tests/scope/**
       - .github/workflows/scope.yml

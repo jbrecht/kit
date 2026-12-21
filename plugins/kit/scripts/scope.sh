@@ -4,25 +4,29 @@
 # merge base, warnings, and the exact `read:` commands for the full diffs.
 #
 #   scope.sh [-C <checkout>] [--base <ref>] [--exclude <path>]...
+#   scope.sh --head <commit> [--base <ref>]
 #
 #   -C         a worktree of the repo the caller is in (the brief names it)
+#   --head     a commit to review without checking it out (a PR's head):
+#              refs/pr/<N> or a full SHA. The working tree isn't read.
 #   --base     the base the brief names, else *Defaults*' base branch; without
 #              it, refs/remotes/origin/HEAD
 #   --exclude  a path *Defaults* skips, once per path
 #
-# Exit: 0 scoped; 2 usage; 3 no usable base; 4 not a checkout it will read.
+# Exit: 0 scoped; 2 usage; 3 no usable base or head; 4 not a checkout it will read.
 #
 # It never fetches, contacts a remote or writes to the repo: the caller fetches
 # first. The checkout may hold a hostile diff, so every git call refuses an
 # embedded bare repository and fsmonitor, git's own stderr is dropped (it
 # prints repo paths raw), and every value from the repo is stripped of control
-# characters and printed after a fixed label or indented. Only `read:` and
-# `warning:` lines carry instructions, and both come from fixed templates.
+# characters and printed after a fixed label or indented. Only `read:`,
+# `file:` and `warning:` lines carry instructions, and all three come from
+# fixed templates.
 set -u
 
 exec 3>&2 2>/dev/null
 die() { printf 'scope.sh: %s\n' "$2" >&3; exit "$1"; }
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # Inherited git variables could point git at another repo, index or config.
 for v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
@@ -34,7 +38,11 @@ g() {
   git --no-pager -c safe.bareRepository=explicit -c core.fsmonitor=false \
     -c color.ui=false -c log.showSignature=false -c diff.relative=false "$@"
 }
-clean() { tr -d '\000-\010\013-\037\177'; }
+# Unicode's line and paragraph separators and NEL can read as line breaks too.
+# Each becomes a ?: deleting one would let the bytes around it close up into
+# another.
+LS=$(printf '\342\200\250') PS=$(printf '\342\200\251') NEL=$(printf '\302\205')
+clean() { tr -d '\000-\010\013-\037\177' | sed "s/$LS/?/g; s/$PS/?/g; s/$NEL/?/g"; }
 indent() { clean | sed 's/^/  /'; }
 
 # A value that goes into a printed command, or into a git argument.
@@ -44,11 +52,18 @@ unsafe_path() {
   [[ $(printf '%s' "$1" | clean) != "$1" ]]
 }
 safe_ref() { [[ $1 =~ ^[A-Za-z0-9._/@+-]+$ && $1 != -* ]]; }
+safe_head() { [[ $1 =~ ^refs/pr/[1-9][0-9]{0,9}$ || $1 =~ ^[0-9a-f]{40}$ || $1 =~ ^[0-9a-f]{64}$ ]]; }
+# A path that may go into a file: line: kit:review's name rule.
+safe_file() {
+  [[ $1 =~ ^[A-Za-z0-9._/-]+$ && $1 != -* && $1 != /* ]] || return 1
+  [[ /$1/ != *//* && /$1/ != */./* && /$1/ != */../* ]]
+}
 
-dir="" base="" excl=()
+dir="" base="" excl=() hd=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     -C) [[ $# -ge 2 ]] || die 2 "-C needs a path"; dir=$2; shift 2 ;;
+    --head) [[ $# -ge 2 ]] || die 2 "--head needs a commit"; hd=$2; shift 2 ;;
     --base) [[ $# -ge 2 ]] || die 2 "--base needs a ref"; base=$2; shift 2 ;;
     --exclude) [[ $# -ge 2 ]] || die 2 "--exclude needs a path"; excl+=("$2"); shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -57,6 +72,9 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -z $dir ]] || ! unsafe_path "$dir" || die 2 "-C: a path with no ' \\ \$ \` or control characters, not starting with -"
 [[ -z $base ]] || safe_ref "$base" || die 2 "--base: letters, digits and . _ / @ + - only, not starting with -"
+[[ -z $hd ]] || safe_head "$hd" || die 2 "--head: refs/pr/<N> or a full SHA only"
+[[ -z $hd || -z $dir ]] || die 2 "--head and -C don't go together: run it from the checkout you're in"
+[[ -z $hd || ${#excl[@]} -eq 0 ]] || die 2 "--head reviews every path someone else changed: leave out --exclude"
 for e in ${excl[@]+"${excl[@]}"}; do
   ! unsafe_path "$e" || die 2 "--exclude: a path with no ' \\ \$ \` or control characters, not starting with -"
 done
@@ -80,6 +98,24 @@ G() { g -C "$top" "$@"; }
 
 head=$(G rev-parse -q --verify 'HEAD^{commit}') || die 4 "HEAD has no commits yet"
 branch=$(G symbolic-ref -q --short HEAD | clean)
+hname="HEAD"
+
+# --head: a commit reviewed without checking it out. From here on $head is its
+# full SHA, and the working tree and HEAD are never read.
+if [[ -n $hd ]]; then
+  if [[ $hd == refs/* ]]; then
+    G show-ref --verify -q "$hd" || die 3 "head $hd doesn't exist (fetch the PR first)"
+    ! G symbolic-ref -q "$hd" >/dev/null || die 3 "head $hd is a symbolic ref"
+    head=$(G rev-parse -q --verify "$hd^{commit}") || die 3 "head $hd isn't a commit"
+  else
+    for r in "refs/$hd" "refs/tags/$hd" "refs/heads/$hd" "refs/remotes/$hd"; do
+      ! G show-ref --verify -q "$r" || die 3 "head $hd is ambiguous: a ref has that name"
+    done
+    [[ $(G cat-file -t "$hd") == commit ]] || die 3 "head $hd isn't a commit here"
+    head=$hd
+  fi
+  hname="the head"
+fi
 
 # The base, as one full refname or a full SHA. A bare name like origin/main
 # resolves to a tag of that name before the remote branch, so look for each
@@ -113,7 +149,7 @@ else
   fi
 fi
 base_commit=$(G rev-parse -q --verify "$full^{commit}") || die 3 "base $full isn't a commit"
-mb=$(G merge-base "$base_commit" "$head") || die 3 "$full and HEAD share no history"
+mb=$(G merge-base "$base_commit" "$head") || die 3 "$full and $hname share no history"
 
 # When origin was last fetched: this worktree's FETCH_HEAD, the main
 # checkout's, or the base's reflog when it's a remote-tracking ref, whichever
@@ -139,21 +175,31 @@ if [[ -f $idx ]]; then cp "$idx" "$tmpidx"; else rm -f "$tmpidx"; fi
 D() { GIT_INDEX_FILE=$tmpidx G diff --no-ext-diff --no-textconv "$@"; }
 
 # git's stderr is dropped, so a failure here would otherwise read as a clean tree.
-status=$(G status --porcelain -uall) || die 4 "git status failed"
 ncommits=$(G rev-list --count "$mb..$head") || die 4 "git rev-list failed"
-tracked_dirty=$(D --name-only HEAD --) || die 4 "git diff failed"
-untracked=$(G ls-files -o --exclude-standard --) || die 4 "git ls-files failed"
+status="" tracked_dirty="" untracked=""
+if [[ -z $hd ]]; then
+  status=$(G status --porcelain -uall) || die 4 "git status failed"
+  tracked_dirty=$(D --name-only HEAD --) || die 4 "git diff failed"
+  untracked=$(G ls-files -o --exclude-standard --) || die 4 "git ls-files failed"
+fi
 
 # Commands for the agent to copy. Only SHAs and validated paths go in them.
 qx=""
 for e in ${excl[@]+"${excl[@]}"}; do qx+=" ':(top,exclude)$e'"; done
 gc="git"
 [[ $top == "$here_top" ]] || gc="git -C '$top'"
+# Under --head the commit is someone else's: their files must not reach the
+# person's textconv or external diff drivers.
+# This checkout's .gitmodules, or the person's config, could set a submodule's
+# ignore = all and hide its move.
+dx="" sm=()
+[[ -z $hd ]] || { dx=" --no-textconv --no-ext-diff --ignore-submodules=none"; sm=(--ignore-submodules=none); }
 reads=()
-[[ $ncommits -eq 0 ]] || reads+=("$gc diff $mb $head -- :/$qx")
+[[ $ncommits -eq 0 ]] || reads+=("$gc diff$dx $mb $head -- :/$qx")
 [[ -z $tracked_dirty ]] || reads+=("$gc diff $head -- :/$qx")
 
 warnings=()
+CAP=200
 # A file that diffs as binary only because .gitattributes says so (-diff,
 # binary) hides its text from a reviewer: give a --text read line for it.
 binaries() { # <diff args...>: numstat records, NUL-separated; binary ones start with "-<TAB>-<TAB>"
@@ -183,7 +229,12 @@ for spec in committed uncommitted; do
   while IFS= read -r -d '' rec; do
     case $rec in "-	-	"?*) p=${rec#-	-	} ;; *) continue ;; esac
     attr_binary "$p" || continue
-    if unsafe_path "$p"; then
+    if [[ -n $hd ]] && ! safe_file "$p"; then
+      warnings+=("a file diffs as binary only because .gitattributes says so, and its name can't go in a command: report it as unread (the files on disk aren't the head's)")
+    elif [[ -n $hd ]]; then
+      warnings+=("a file diffs as binary only because .gitattributes says so; the read: line with --text shows it (if that's refused, report it as unread: the files on disk aren't the head's)")
+      reads+=("$gc diff --text$dx $range -- ':(top,literal)$p'")
+    elif unsafe_path "$p"; then
       warnings+=("a file diffs as binary only because .gitattributes says so, and its name can't go in a command: open it with Read")
     else
       warnings+=("a file diffs as binary only because .gitattributes says so; the read: line with --text shows it (if that's refused, open the file with Read)")
@@ -204,15 +255,37 @@ if [[ $(git -C "$top" config --type=bool --get diff.relative) == true ]]; then
   warnings+=("your git config sets diff.relative, so the read: lines show only the directory they run in: run them from the repo's top level")
 fi
 
-changed=$( { [[ $ncommits -eq 0 ]] || G diff --name-only "$mb" "$head" --; printf '%s\n' "$tracked_dirty" "$untracked"; } | sed '/^$/d' | sort -u)
+# --head: one file: line per file the head adds or changes, so a reviewer
+# reads it whole from the commit, never from disk, which holds this checkout's
+# files. A link gets none: its target is a path, and only the diff shows it.
+files=() nfail=0 nlink=0 nsub=0
+if [[ -n $hd && $ncommits -gt 0 ]]; then
+  while IFS= read -r -d '' meta && IFS= read -r -d '' p; do
+    m=${meta#:* }; m=${m%% *}  # the new mode
+    case $m in
+      160000) nsub=$((nsub + 1)); continue ;;
+      120000) nlink=$((nlink + 1)); continue ;;
+    esac
+    if safe_file "$p"; then files+=("git show '$head:$p'"); else nfail=$((nfail + 1)); fi
+  done < <(G diff "${sm[@]}" --raw -z --no-abbrev --no-renames --diff-filter=d "$mb" "$head" "${ps[@]}")
+  warnings+=("--head: this commit isn't checked out, and the files on disk are this checkout's: read a file the diff adds or changes whole only by running its file: line, never with Read or Grep, and run nothing from the commit")
+  [[ $nfail -eq 0 ]] || warnings+=("$nfail changed file(s) have names that can't go in a command, so they have no file: line: read them only in the read: diff, and say so")
+  [[ $nlink -eq 0 ]] || warnings+=("$nlink changed file(s) are symbolic links: the read: diff shows each target; never open a target")
+  [[ $nsub -eq 0 ]] || warnings+=("$nsub submodule(s) point at new commits this review can't read: report each as unreviewed code")
+  [[ ${#files[@]} -le $CAP ]] || warnings+=("$((${#files[@]} - CAP)) changed file(s) past the first $CAP have no file: line: read them only in the read: diff, and say so")
+fi
+
+changed=$( { [[ $ncommits -eq 0 ]] || G diff ${sm[@]+"${sm[@]}"} --name-only "$mb" "$head" --; printf '%s\n' "$tracked_dirty" "$untracked"; } | sed '/^$/d' | sort -u)
 # Case-insensitive, since macOS's file system is: .GitAttributes takes effect
 # there. A quoted path ("…") is one git escaped; a bare .claude may be a symlink.
 has() { printf '%s\n' "$changed" | grep -qiE "$1"; }
 if has '(^"?|/)\.gitattributes"?$'; then
-  warnings+=("the diff changes .gitattributes, which decides how files diff: read it before trusting the diffs")
+  if [[ -n $hd ]]; then warnings+=("the diff changes .gitattributes, which decides how files diff and check out once merged (this review's diffs use this checkout's)")
+  else warnings+=("the diff changes .gitattributes, which decides how files diff: read it before trusting the diffs"); fi
 fi
 if has '^"?\.claude/kit/'; then
-  warnings+=("the diff changes .claude/kit/, the repo's kit extensions, which may set this review's base or excluded paths")
+  if [[ -n $hd ]]; then warnings+=("the diff changes .claude/kit/, the repo's kit extensions, which set later reviews' base or excluded paths once merged (this review uses this checkout's)")
+  else warnings+=("the diff changes .claude/kit/, the repo's kit extensions, which may set this review's base or excluded paths"); fi
 fi
 if printf '%s\n' "$changed" | grep -viE '^"?\.claude/kit/' | grep -qiE '(^"?|/)\.claude(/|"?$)|(^"?|/)\.mcp\.json"?$'; then
   warnings+=("the diff changes .claude/ or .mcp.json, which can change the settings, hooks, agents, skills and servers a session here loads")
@@ -221,7 +294,8 @@ if has '(^"?|/)claude(\.local)?\.md"?$'; then
   warnings+=("the diff changes CLAUDE.md, which sets this repo's rules")
 fi
 if [[ ${#excl[@]} -gt 0 && -n $changed ]]; then
-  kept=$( { [[ $ncommits -eq 0 ]] || G diff --name-only "$mb" "$head" "${ps[@]}"; D --name-only HEAD "${ps[@]}"; G ls-files -o --exclude-standard "${ps[@]}"; } | sed '/^$/d' | sort -u)
+  kept=$( { [[ $ncommits -eq 0 ]] || G diff --name-only "$mb" "$head" "${ps[@]}"
+            D --name-only HEAD "${ps[@]}"; G ls-files -o --exclude-standard "${ps[@]}"; } | sed '/^$/d' | sort -u)
   nall=$(printf '%s\n' "$changed" | wc -l | tr -d ' ')
   nkept=$(printf '%s\n' "$kept" | sed '/^$/d' | wc -l | tr -d ' ')
   if [[ $nkept -eq 0 ]]; then
@@ -234,33 +308,37 @@ fi
 # Output. The short, fixed lines come first and the lists from the repo
 # last, each capped, so a huge diff can't push the read: and warning: lines
 # out of what the agent sees.
-CAP=200
 capped() { # <lines>: the first $CAP, indented, then how many more
   local n
   n=$(printf '%s\n' "$1" | sed '/^$/d' | wc -l | tr -d ' ')
   printf '%s\n' "$1" | sed '/^$/d' | head -n "$CAP" | indent
   [[ $n -le $CAP ]] || echo "  … and $((n - CAP)) more"
 }
-if [[ -n $branch ]]; then where="branch $branch"; else where="detached"; fi
-echo "head: $(G rev-parse --short "$head") ($where)" | clean
+if [[ -n $hd ]]; then echo "head: $head (from --head)"
+else
+  if [[ -n $branch ]]; then where="branch $branch"; else where="detached"; fi
+  echo "head: $(G rev-parse --short "$head") ($where)" | clean
+fi
 echo "base: $full ($src)" | clean
 echo "merge-base: $mb"
 echo "fetched: $fetched"
 if [[ ${#excl[@]} -gt 0 ]]; then
   printf 'excluded:'; printf ' %s' "${excl[@]}" | clean; echo
 fi
-if [[ -z $status ]]; then echo "tree: clean"; else echo "tree: dirty"; fi
+if [[ -n $hd ]]; then echo "tree: not read (--head)"
+elif [[ -z $status ]]; then echo "tree: clean"; else echo "tree: dirty"; fi
 if [[ $ncommits -eq 0 ]]; then echo "commits: none"; else echo "commits: $ncommits past the merge base"; fi
 if [[ -n $untracked ]]; then
   echo "untracked: $(printf '%s\n' "$untracked" | wc -l | tr -d ' ') (the ?? files under uncommitted): open each with Read"
 fi
 for r in ${reads[@]+"${reads[@]}"}; do echo "read: $r"; done
 for w in ${warnings[@]+"${warnings[@]}"}; do echo "warning: $w"; done | awk '!seen[$0]++'
+for f in ${files[@]+"${files[@]:0:$CAP}"}; do echo "file: $f"; done
 if [[ -n $status ]]; then echo "uncommitted:"; capped "$status"; fi
 if [[ $ncommits -gt 0 ]]; then
   echo "log:"
   capped "$(G log --no-decorate --format='%h %s' "$mb..$head" | cut -c1-220)"
   echo "stat:"
-  capped "$(D --stat=1000 --stat-graph-width=20 "$mb" "$head" "${ps[@]}")"
+  capped "$(D ${sm[@]+"${sm[@]}"} --stat=1000 --stat-graph-width=20 "$mb" "$head" "${ps[@]}")"
 fi
 exit 0
