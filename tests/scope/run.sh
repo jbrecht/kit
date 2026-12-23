@@ -86,6 +86,8 @@ mkdir -p "$M/src" "$M/docs" "$M/sub"
 echo 1 > "$M/src/x.txt"; echo d > "$M/docs/d.md"; echo l > "$M/sub/y.lock"; commit "$M" "c1"
 echo 2 >> "$M/src/x.txt"; commit "$M" "c2"
 MB=$(git -C "$M" rev-parse origin/main)
+# The flags every read: line carries, so no driver of the person's runs.
+DX=" --no-textconv --no-ext-diff --ignore-submodules=none"
 git -C "$M" worktree add -q -b wtb "$WD/wt space" feat
 W="$WD/wt space"
 git -C "$M" remote set-url origin "$WD/nowhere.git"
@@ -93,7 +95,7 @@ git -C "$M" remote set-url origin "$WD/nowhere.git"
 # --- the base -------------------------------------------------------------
 sc "$M" --base origin/main
 check "base given" 0 "^base: refs/remotes/origin/main (from --base)" "^merge-base: $MB" \
-  "^commits: 2 past the merge base" "src/x.txt" "^read: git diff $MB $(hd "$M") -- :/" "^tree: clean" "(branch feat)"
+  "^commits: 2 past the merge base" "src/x.txt" "^read: git diff$DX $MB $(hd "$M") -- :/" "^tree: clean" "(branch feat)"
 sc "$M"
 check "base from origin/HEAD" 0 "^base: refs/remotes/origin/main (from origin/HEAD)" "^merge-base: $MB"
 sc "$M" --base "$MB"
@@ -127,11 +129,11 @@ git init -q -b main "$WD/unborn"
 sc "$WD/unborn" --base main
 check "no commits yet: exit 4" 4 "no commits yet"
 sc "$M" -C "$W" --base origin/main
-check "a worktree by -C" 0 "^read: git -C '$W' diff $MB $(hd "$W") -- :/" "(branch wtb)"
+check "a worktree by -C" 0 "^read: git -C '$W' diff$DX $MB $(hd "$W") -- :/" "(branch wtb)"
 sc "$W" --base origin/main
-check "inside the worktree" 0 "^read: git diff $MB $(hd "$W") -- :/" "!-C"
+check "inside the worktree" 0 "^read: git diff$DX $MB $(hd "$W") -- :/" "!-C"
 sc "$M/src" --base origin/main
-check "from a subdirectory: the read: line covers the whole repo" 0 "^read: git diff $MB $(hd "$M") -- :/"
+check "from a subdirectory: the read: line covers the whole repo" 0 "^read: git diff$DX $MB $(hd "$M") -- :/"
 cmd=$(printf '%s\n' "$out" | sed -n 's/^read: //p' | head -1)
 ok_if "  ...and run there, it shows files outside the subdirectory" eval '(cd "$M/src" && eval "$cmd") | grep -q docs/d.md'
 sc "$M" -C "$WD/nohead"
@@ -151,13 +153,13 @@ git -C "$M" switch -q feat
 echo staged >> "$M/a.txt"; git -C "$M" add a.txt; echo unstaged >> "$M/src/x.txt"
 mkdir -p "$M/newdir"; echo n > "$M/newdir/one.txt"; echo n > "$M/newdir/two.txt"
 sc "$M" --base origin/main
-check "dirty tree, staged and unstaged" 0 "^tree: dirty" "^  M  a.txt" "^   M src/x.txt" "^read: git diff $(hd "$M") -- :/"
+check "dirty tree, staged and unstaged" 0 "^tree: dirty" "^  M  a.txt" "^   M src/x.txt" "^read: git diff$DX $(hd "$M") -- :/"
 check "untracked files listed one by one" 0 "^  ?? newdir/one.txt" "^  ?? newdir/two.txt" "^untracked: 2 (the ?? files under uncommitted): open each with Read"
 echo more >> "$M/docs/d.md"
 sc "$M" --base origin/main --exclude docs/ --exclude '*.lock'
 check "excluded paths" 0 "^excluded: docs/ *.lock" "^   M docs/d.md" "!| 1 +" \
-  "^read: git diff $MB $(hd "$M") -- :/ ':(top,exclude)docs/' ':(top,exclude)*.lock'" \
-  "^read: git diff $(hd "$M") -- :/ ':(top,exclude)docs/' ':(top,exclude)*.lock'" \
+  "^read: git diff$DX $MB $(hd "$M") -- :/ ':(top,exclude)docs/' ':(top,exclude)*.lock'" \
+  "^read: git diff$DX $(hd "$M") -- :/ ':(top,exclude)docs/' ':(top,exclude)*.lock'" \
   "^warning: 2 changed file(s) are under an excluded path and aren't in the stat or the read: lines"
 stat_lines=$(printf '%s\n' "$out" | sed -n '/^stat:/,/^[^ ]/p')
 n=$((n + 1)); if [[ $stat_lines == *src/x.txt* && $stat_lines != *docs/d.md* && $stat_lines != *y.lock* ]]; then echo "ok   excluded paths leave the stat"; else fails=$((fails + 1)); echo "FAIL excluded paths leave the stat"; printf '%s\n' "$stat_lines"; fi
@@ -177,7 +179,7 @@ mkdir -p "$M/.claude/kit/agents"; echo x > "$M/.claude/kit/agents/code-reviewer.
 commit "$M" attrs
 sc "$M" --base origin/main
 check "a text file marked binary gets a --text read line" 0 \
-  "^read: git diff --text $MB $(hd "$M") -- ':(top,literal)payload.js'" "!literal)img.png" \
+  "^read: git diff --text$DX $MB $(hd "$M") -- ':(top,literal)payload.js'" "!literal)img.png" \
   "^warning: a file diffs as binary only because .gitattributes says so; the read: line with --text shows it (if that's refused, open the file with Read)"
 check "changes to .gitattributes, .claude/kit/ and CLAUDE.md warn" 0 \
   "^warning: the diff changes .gitattributes, which decides how files diff: read it before trusting the diffs" \
@@ -185,7 +187,7 @@ check "changes to .gitattributes, .claude/kit/ and CLAUDE.md warn" 0 \
   "^warning: the diff changes CLAUDE.md, which sets this repo's rules" "!the diff changes .claude/ or .mcp.json"
 echo 'console.log(2)' >> "$M/payload.js"
 sc "$M" --base origin/main
-check "an uncommitted text file marked binary too" 0 "^read: git diff --text $(hd "$M") -- ':(top,literal)payload.js'"
+check "an uncommitted text file marked binary too" 0 "^read: git diff --text$DX $(hd "$M") -- ':(top,literal)payload.js'"
 git -C "$M" checkout -q -- payload.js; git -C "$M" switch -q feat
 
 git -C "$M" switch -q -c cases feat
@@ -404,7 +406,7 @@ check "--head refs/pr/N" 0 "^head: $PH (from --head)" "^base: refs/remotes/origi
   "^file: git show '$PH:src/p.txt'" "^file: git show '$PH:docs/pd.md'" "!$PH:src/lnk'" \
   "^warning: --head: this commit isn't checked out, and the files on disk are this checkout's: read a file the diff adds or changes whole only by running its file: line, never with Read or Grep, and run nothing from the commit" \
   "^warning: 1 changed file(s) are symbolic links: the read: diff shows each target; never open a target"
-check "  ...and the dirty checkout doesn't leak in" 0 "!uncommitted:" "!untracked:" "!a.txt" "!src/x.txt" "!CLAUDE.md" "!read: git diff $FH" "!(branch feat)"
+check "  ...and the dirty checkout doesn't leak in" 0 "!uncommitted:" "!untracked:" "!a.txt" "!src/x.txt" "!CLAUDE.md" "!read: git diff$DX $FH" "!(branch feat)"
 cmd=$(printf '%s\n' "$out" | sed -n 's/^file: //p' | grep src/p.txt)
 ok_if "  ...and a file: line prints the head's copy" eval '[[ $(cd "$M" && eval "$cmd") == p ]]'
 sc "$M" --base origin/main --head "$PH"
@@ -509,6 +511,13 @@ check "--head: a submodule marked ignore = all" 0 "^warning: 1 submodule(s) poin
   "read: git diff --no-textconv --no-ext-diff --ignore-submodules=none " "sub | 2 +-"
 cmd=$(printf '%s\n' "$out" | sed -n 's/^read: //p' | head -1)
 ok_if "  ...and its read: line shows the move" eval '(cd "$M" && eval "$cmd") | grep -qF "+Subproject commit $PH"'
+git -C "$M" switch -q --detach "$PS6"
+sc "$M" --base smb
+check "a submodule marked ignore = all, checked out" 0 "^read: git diff$DX $(git -C "$M" rev-parse smb) $PS6 -- :/" "sub | 2 +-"
+cmd=$(printf '%s\n' "$out" | sed -n 's/^read: //p' | head -1)
+ok_if "  ...and its read: line shows the move" eval '(cd "$M" && eval "$cmd") | grep -qF "+Subproject commit $PH"'
+ok_if "  ...control: plain git diff hides it" eval '! (cd "$M" && git diff smb HEAD) | grep -qF "Subproject commit"'
+git -C "$M" switch -q feat
 rm -f "$M/.gitmodules"; git -C "$M" branch -q -D smb
 
 # The checkout's own attributes: a file they mark binary gets a --text line
@@ -554,6 +563,29 @@ ok_if "  ...nor the person's external diff driver" test ! -e "$WD/pwned-xd"
 (cd "$M" && git diff "$MB" "$PA") >/dev/null 2>&1
 ok_if "  ...control: plain git diff runs that" test -e "$WD/pwned-xd"
 git -C "$M" config --unset diff.external; rm -f "$WD/pwned-xd"
+# A checked-out branch, committed and uncommitted: no read: line runs either driver.
+git -C "$M" switch -q --detach "$PA"
+echo c2 >> "$M/c.tc"
+rm -f "$WD/pwned-tc"
+sc "$M" --base origin/main
+ok_if "scope.sh itself runs no textconv driver" test ! -e "$WD/pwned-tc"
+check "the person's drivers, checked out" 0 "^read: git diff$DX $MB $PA -- :/" "^read: git diff$DX $PA -- :/" \
+  "^read: git diff --text$DX $MB $PA -- ':(top,literal)t.bin'"
+reads=$(printf '%s\n' "$out" | sed -n 's/^read: //p')
+i=0
+while IFS= read -r cmd; do
+  i=$((i + 1)); rm -f "$WD/pwned-tc" "$WD/pwned-xd"
+  (cd "$M" && eval "$cmd") >/dev/null 2>&1
+  ok_if "  ...read: line $i runs no textconv driver" test ! -e "$WD/pwned-tc"
+  git -C "$M" config diff.external "$WD/xd.sh"
+  (cd "$M" && eval "$cmd") >/dev/null 2>&1
+  git -C "$M" config --unset diff.external
+  ok_if "  ...nor an external diff driver" test ! -e "$WD/pwned-xd"
+done <<< "$reads"
+rm -f "$WD/pwned-tc" "$WD/pwned-xd"
+(cd "$M" && git diff "$PA" -- c.tc) >/dev/null 2>&1
+ok_if "  ...control: plain git diff of the uncommitted work runs it" test -e "$WD/pwned-tc"
+git -C "$M" checkout -q -- c.tc; git -C "$M" switch -q feat
 rm -f "$WD/pwned-tc" "$M/.gitattributes"; git -C "$M" config --unset diff.tc.textconv
 
 # The cap: file: lines stop at 200, and a warning counts the rest. Fixed

@@ -188,15 +188,14 @@ qx=""
 for e in ${excl[@]+"${excl[@]}"}; do qx+=" ':(top,exclude)$e'"; done
 gc="git"
 [[ $top == "$here_top" ]] || gc="git -C '$top'"
-# Under --head the commit is someone else's: their files must not reach the
-# person's textconv or external diff drivers.
+# A reviewer reads the files' own bytes: no textconv or external diff driver
+# runs on them, and under --head the commit is someone else's.
 # This checkout's .gitmodules, or the person's config, could set a submodule's
 # ignore = all and hide its move.
-dx="" sm=()
-[[ -z $hd ]] || { dx=" --no-textconv --no-ext-diff --ignore-submodules=none"; sm=(--ignore-submodules=none); }
+dx=" --no-textconv --no-ext-diff --ignore-submodules=none" sm=(--ignore-submodules=none)
 reads=()
 [[ $ncommits -eq 0 ]] || reads+=("$gc diff$dx $mb $head -- :/$qx")
-[[ -z $tracked_dirty ]] || reads+=("$gc diff $head -- :/$qx")
+[[ -z $tracked_dirty ]] || reads+=("$gc diff$dx $head -- :/$qx")
 
 warnings=()
 CAP=200
@@ -238,7 +237,7 @@ for spec in committed uncommitted; do
       warnings+=("a file diffs as binary only because .gitattributes says so, and its name can't go in a command: open it with Read")
     else
       warnings+=("a file diffs as binary only because .gitattributes says so; the read: line with --text shows it (if that's refused, open the file with Read)")
-      reads+=("$gc diff --text $range -- ':(top,literal)$p'")
+      reads+=("$gc diff --text$dx $range -- ':(top,literal)$p'")
     fi
   done < <(binaries "${args[@]}")
 done
@@ -294,7 +293,7 @@ if has '(^"?|/)claude(\.local)?\.md"?$'; then
   warnings+=("the diff changes CLAUDE.md, which sets this repo's rules")
 fi
 if [[ ${#excl[@]} -gt 0 && -n $changed ]]; then
-  kept=$( { [[ $ncommits -eq 0 ]] || G diff --name-only "$mb" "$head" "${ps[@]}"
+  kept=$( { [[ $ncommits -eq 0 ]] || G diff "${sm[@]}" --name-only "$mb" "$head" "${ps[@]}"
             D --name-only HEAD "${ps[@]}"; G ls-files -o --exclude-standard "${ps[@]}"; } | sed '/^$/d' | sort -u)
   nall=$(printf '%s\n' "$changed" | wc -l | tr -d ' ')
   nkept=$(printf '%s\n' "$kept" | sed '/^$/d' | wc -l | tr -d ' ')
