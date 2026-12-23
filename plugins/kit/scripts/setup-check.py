@@ -42,6 +42,8 @@ WORKFLOW = ".github/workflows/spec.yml"
 OWNED_WORKFLOW = ".github/workflows/code-owned.yml"
 OWNED = "Code owned"         # the check that fails a PR touching a code-owned path, and its workflow's name
 OWNED_EVENT = "pull_request_target"     # its trigger, which GitHub's default policy blocks in a public repo
+EXTRA_MAX = 50                  # paths a repo may add on the Code owned workflow's extra= line
+EXTRA_PATH = re.compile(r"[A-Za-z0-9._-]{1,200}(?:/[A-Za-z0-9._-]{1,200})*", re.ASCII)
 SWITCH = ".claude/kit/skills/do-issue.md"
 SEVERITIES = ("severity: breaks", "severity: wrong", "severity: minor")
 MACHINE = os.path.join(".claude", "rig", "machine-state.py")   # under HOME: rig's machine check, when installed
@@ -534,11 +536,30 @@ def owners_of(rules, path):
 
 
 def probes(path):
-    """Files that stand for a CODEOWNERS path from spec-flow's list."""
+    """Files that stand for a CODEOWNERS path from spec-flow's list. One with no `/` but a trailing one matches at
+    any depth, so it's probed below a folder too: an anchored `/CLAUDE.md` doesn't own `docs/CLAUDE.md`."""
     p = path.lstrip("/")
-    if p.endswith("/"):
-        return [p + "kit-setup-probe.yml", p + "a/kit-setup-probe.yml"]
-    return [p]
+    out = [p + "kit-setup-probe.yml", p + "a/kit-setup-probe.yml"] if p.endswith("/") else [p]
+    if "/" not in path.rstrip("/"):
+        out += [d + f for d in ("kit-setup-probe/", "kit-setup-probe/a/") for f in out]
+    return out
+
+
+def extra_paths(value):
+    """The paths on a Code owned workflow's extra= line, or None unless it's the one form spec-flow.md gives:
+    a JSON list, as json.dumps writes it, of at most EXTRA_MAX plain paths from the repo's top. Nothing else
+    may reach that line: it's shell that runs on pull_request_target."""
+    try:
+        paths = json.loads(value)
+    except ValueError:
+        return None
+    if not isinstance(paths, list) or len(paths) > EXTRA_MAX or json.dumps(paths) != value:
+        return None
+    for p in paths:
+        if not isinstance(p, str) or len(p) > 200 or not EXTRA_PATH.fullmatch(p) or \
+                any(seg in (".", "..") for seg in p.split("/")):
+            return None
+    return paths
 
 
 # ---------------------------------------------------------------- the workflow
@@ -1323,10 +1344,34 @@ class Check:
             self.set("SF-OWNED-WORKFLOW", "drifted", "%s %s holds %s, which YAML may read as a new line where a "
                      "comparison by line sees none" % (where, OWNED_WORKFLOW, ", ".join(odd)))
             return
+        # The block is printable ASCII: anything else (a tab, NBSP, a control character) a comparison that strips
+        # line ends can't see, or bash may read otherwise.
+        scan = "\n".join(ln for ln in lines_of(text) if not re.match(r"^ *branches: \[[^\]]*\]$", ln))
+        odd = sorted({"U+%04X" % ord(c) for c in re.findall(r"[^\x20-\x7e\n\r]", scan)})
+        if odd:
+            self.set("SF-OWNED-WORKFLOW", "drifted", "%s %s holds %s, which spec-flow.md's workflow doesn't: it's "
+                     "printable ASCII" % (where, OWNED_WORKFLOW, ", ".join(odd[:5])))
+            return
         default = self.base_name or "main"
         # Compared with its comments: the block has none, so any text added after a `#` shows as drift.
         want = expected_workflow(block, default, True, comments=False)
         got = norm_workflow(lines_of(text), default, True, comments=False)
+        # A repo's own paths go on the extra= line: one that passes stands in as the block's, in place, so it must
+        # still sit where the block has it, and every other line is compared as it is.
+        tmpl = next((ln for ln in want if re.fullmatch(r" *extra='\[\]'", ln)), None)
+        repo_paths, bad_extra = [], False
+        if tmpl is not None:
+            indent = tmpl[:len(tmpl) - len(tmpl.lstrip(" "))]
+            for i, ln in enumerate(got):
+                m = re.fullmatch(r"( *)extra='(.*)'", ln)
+                if not m:
+                    continue
+                paths = extra_paths(m.group(2)) if m.group(1) == indent else None
+                if paths is None:
+                    bad_extra = True
+                else:
+                    got[i] = tmpl
+                    repo_paths += paths
         named = re.compile(r"^\s*name:\s*[\"']?%s[\"']?\s*$" % OWNED, re.I)
         clash = sorted(f for f, t in others.items() if any(named.match(re.sub(r"(^|\s)#.*$", "", ln))
                                                            for ln in re.split(r"\n|" + YAML_BREAKS, t)))
@@ -1348,6 +1393,9 @@ class Check:
             if len(diffs) >= 4:
                 break
         diffs = diffs[:4]
+        if bad_extra:
+            diffs.append("its extra= line isn't the form spec-flow.md › Your own paths gives (a JSON list of at most "
+                         "%d plain paths from the repo's top, each at most 200 characters, at the block's indent)" % EXTRA_MAX)
         if clash:
             diffs.append("another workflow names a job or workflow Code owned, which could report the check: " +
                          ", ".join(q(f, 60) for f in clash[:3]))
@@ -1355,8 +1403,10 @@ class Check:
             self.set("SF-OWNED-WORKFLOW", "drifted", "%s %s differs from spec-flow.md: %s" % (
                 where, OWNED_WORKFLOW, "; ".join(diffs)))
         else:
-            self.set("SF-OWNED-WORKFLOW", "done", "%s %s matches spec-flow.md (step names aside), and no other "
-                     "workflow has a name: line that's Code owned" % (where, OWNED_WORKFLOW))
+            own = (", the repo's own paths on its extra= line aside (%s)" % ", ".join(q(p, 60) for p in repo_paths[:5])
+                   + (" and %d more" % (len(repo_paths) - 5) if len(repo_paths) > 5 else "")) if repo_paths else ""
+            self.set("SF-OWNED-WORKFLOW", "done", "%s %s matches spec-flow.md (step names aside%s), and no other "
+                     "workflow has a name: line that's Code owned" % (where, OWNED_WORKFLOW, own))
 
     def owners_file(self):
         for rel in CODEOWNERS_AT:
