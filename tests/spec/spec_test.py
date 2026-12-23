@@ -622,6 +622,19 @@ class Agents(unittest.TestCase):
         self.assertIn("before step 4's review, run `kit:spec-merge`", text)
         self.assertIn("--body-file", text)
 
+    def test_do_issue_and_the_gate_state_not_behaviors_default(self):
+        """A config that leaves out not_behavior still has spec.py's default, so kit:do-issue and the
+        gate don't read a docs-only change as behavior (#277)."""
+        with tempfile.TemporaryDirectory() as d:
+            cfg = load_script().Config(os.path.join(d, ".spec.json"), text='{"spec": "spec", "changes": "changes"}')
+        default = [g.pat for g in cfg.not_behavior]
+        self.assertEqual(default, ["**/*.md", "docs/**"])
+        stated = " and ".join("`%s`" % g for g in default)
+        self.assertIn("`not_behavior` (globs for files that aren't behavior; %s by default, so when the config leaves "
+                      "it out" % stated, self.read("skill", "do-issue"))
+        self.assertIn("It also has `not_behavior` globs (default %s: when the config leaves them out" % stated,
+                      self.read("agent", "release-engineer"))
+
     def test_do_issue_looks_for_an_open_pr_that_adds_the_change(self):
         """With no change on the branch or the base, kit:do-issue asks before writing a second one when
         an open PR (a slice's) already adds it, in one command the permission check can judge (#235)."""
