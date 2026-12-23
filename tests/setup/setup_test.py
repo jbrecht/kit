@@ -90,10 +90,16 @@ def flow_owned_workflow():
 
 
 def flow_codeowners(owner="@octo", setup=True):
-    """spec-flow.md's list; setup=False leaves out the opt-out file's line, as a repo set up before it was listed."""
+    """spec-flow.md's list; setup=False leaves out the line that owns the opt-out file, `.claude/`."""
     block = sc.fenced_block(read(FLOW), "# .github/CODEOWNERS")
     return "".join("%s %s\n" % (ln.split()[0], owner) for ln in block[1:]
-                   if ln.strip() and (setup or ln.split()[0] != "/.claude/kit/skills/setup.md"))
+                   if ln.strip() and (setup or ln.split()[0] != ".claude/"))
+
+
+def with_extra(text, value):
+    """The Code owned workflow with its extra= line's value replaced."""
+    assert text.count("extra='[]'") == 1
+    return text.replace("extra='[]'", "extra='%s'" % value)
 
 
 CLAUDE_MD = """# CLAUDE.md
@@ -396,7 +402,7 @@ class Statuses(Base):
     def test_drifted(self):
         files = done_files()
         files[".github/workflows/spec.yml"] = flow_workflow(cite=True, checkout="v7")
-        files[".github/CODEOWNERS"] = "".join(ln + "\n" for ln in flow_codeowners().splitlines() if "do-issue" not in ln)
+        files[".github/CODEOWNERS"] = "".join(ln + "\n" for ln in flow_codeowners().splitlines() if not ln.startswith(".mcp.json"))
         files["CLAUDE.md"] = CLAUDE_MD.replace("Widgets exist → Widgets are listed", "Widgets are listed → Widgets exist")
         repo = self.repo(files=files)
         repo.install("0" * 40)
@@ -412,7 +418,7 @@ class Statuses(Base):
                 v["verticalGroupByFields"]["nodes"] = [{"name": "Status"}]
         r = repo.run()
         self.clean(r)
-        for cid, word in (("SF-WORKFLOW", "not pinned"), ("SF-CODEOWNERS", "do-issue.md"), ("SF-PROTECT-FIT", "last-push"),
+        for cid, word in (("SF-WORKFLOW", "not pinned"), ("SF-CODEOWNERS", ".mcp.json"), ("SF-PROTECT-FIT", "last-push"),
                           ("SF-PROTECT-SPEC", "any source"), ("RM-FIELDS", "Priority"), ("RM-VIEWS", "Plan"),
                           ("RM-CLAUDE", "out of order"), ("KIT-RELEASE", "v1.10.1")):
             self.assertEqual(r.st(cid), "drifted", "%s: %s" % (cid, r.ev(cid)))
@@ -686,12 +692,34 @@ class Statuses(Base):
         self.assertEqual(repo.run().st("SF-PROTECT-CODEOWNER"), "unchecked")
 
     def test_codeowners_without_setup_md(self):
-        # A repo set up before spec-flow.md listed the opt-out file: drifted, naming it, in the full check and --fast.
+        # Without the line that owns the opt-out file: drifted, naming it, in the full check and --fast.
         files = dict(done_files(), **{".github/CODEOWNERS": flow_codeowners(setup=False)})
         for args in ((), ("--fast",)):
             r = self.repo(files=files).run(*args)
             self.assertEqual(r.st("SF-CODEOWNERS"), "drifted", r.out)
-            self.assertIn("setup.md", r.ev("SF-CODEOWNERS"))
+            self.assertIn(".claude/", r.ev("SF-CODEOWNERS"))
+
+    def test_codeowners_at_any_depth(self):
+        # spec-flow's unanchored names must be owned below the top too: `/CLAUDE.md` alone leaves docs/CLAUDE.md out.
+        owners = flow_codeowners().replace("\nCLAUDE.md ", "\n/CLAUDE.md ").replace("\n.claude/ ", "\n/.claude/ ")
+        r = self.repo(files=dict(done_files(), **{".github/CODEOWNERS": owners})).run("--fast")
+        self.assertEqual(r.st("SF-CODEOWNERS"), "drifted", r.out)
+        self.assertIn("CLAUDE.md", r.ev("SF-CODEOWNERS"))
+        self.assertIn(".claude/", r.ev("SF-CODEOWNERS"))
+        self.assertNotIn("AGENTS.md", r.ev("SF-CODEOWNERS"))
+        # GitHub's `*` stays in one folder: owning `.claude` one folder down leaves it unowned two down.
+        owners = flow_codeowners().replace("\n.claude/ ", "\n/.claude/ @octo\n*/.claude/ ")
+        r = self.repo(files=dict(done_files(), **{".github/CODEOWNERS": owners})).run("--fast")
+        self.assertEqual(r.st("SF-CODEOWNERS"), "drifted", r.out)
+        self.assertIn(".claude/", r.ev("SF-CODEOWNERS"))
+        # The list as it was before #282: the two skill files, and none of the names.
+        old = "".join("%s @octo\n" % p for p in ("/.github/workflows/", "/.github/actions/", "/.spec.json",
+                                                "/.github/CODEOWNERS", "/.claude/kit/skills/do-issue.md",
+                                                "/.claude/kit/skills/setup.md"))
+        r = self.repo(files=dict(done_files(), **{".github/CODEOWNERS": old})).run("--fast")
+        self.assertEqual(r.st("SF-CODEOWNERS"), "drifted", r.out)
+        for name in (".claude/", "CLAUDE.md", "AGENTS.md", ".mcp.json", ".gitattributes"):
+            self.assertIn(name, r.ev("SF-CODEOWNERS"))
 
     def test_stale_approvals(self):
         # With two maintainers an approval merges a code-owned PR, so it mustn't survive a later push.
@@ -1883,7 +1911,7 @@ class Units(unittest.TestCase):
         paths = [ln.split()[0] for ln in sc.fenced_block(text, "# .github/CODEOWNERS")[1:] if ln.strip()]
         self.assertGreaterEqual(len(paths), 5)
         self.assertIn("/.spec.json", paths)
-        self.assertIn("/.claude/kit/skills/do-issue.md", paths)
+        self.assertIn(".claude/", paths)
         # The Code owned workflow: on pull_request_target, so it must never touch the PR's code (spec-flow › Fork PRs).
         owned = sc.fenced_block(text, "name: Code owned")
         self.assertIsNotNone(owned)
@@ -1907,9 +1935,20 @@ class Units(unittest.TestCase):
                                ("PR", "github.event.pull_request.number"), ("HEAD", "github.event.pull_request.head.sha"),
                                ("BASE", "github.event.pull_request.base.ref"),
                                ("DEFAULT", "github.event.repository.default_branch")])
-        # Its list is spec-flow's CODEOWNERS list, plus the other places GitHub looks for CODEOWNERS.
+        # Its lists are spec-flow's CODEOWNERS list, plus the other places GitHub looks for CODEOWNERS: the anchored
+        # paths on owned=, the names GitHub matches at any depth on anywhere=, and an empty extra= right after.
         listed = json.loads(re.search(r"^owned='(\[.*\])'$", script, re.M).group(1))
-        self.assertEqual(sorted(listed), sorted([p.strip("/") for p in paths] + ["CODEOWNERS", "docs/CODEOWNERS"]))
+        anchored = [p for p in paths if "/" in p.rstrip("/")]
+        self.assertEqual(sorted(listed), sorted([p.strip("/") for p in anchored] + ["CODEOWNERS", "docs/CODEOWNERS"]))
+        anywhere = json.loads(re.search(r"^anywhere='(\[.*\])'$", script, re.M).group(1))
+        self.assertEqual(sorted(anywhere), sorted(p.rstrip("/") for p in paths if p not in anchored))
+        lines = script.splitlines()
+        self.assertEqual([ln for ln in lines if ln.startswith("extra=")], ["extra='[]'"])
+        self.assertTrue(lines[lines.index("extra='[]'") - 1].startswith("anywhere='"))
+        # The doc says how a repo adds its own, in the form the check accepts.
+        self.assertIn("#### Your own paths", text)
+        example = re.search(r"`extra='(\[.*?\])'`", text.split("#### Your own paths", 1)[1]).group(1)
+        self.assertIsNotNone(sc.extra_paths(example), example)
 
     def test_queries_pinned(self):
         for name, text in (("SetupRepo", sc.QUERY_REPO), ("SetupKit", sc.QUERY_KIT)):
@@ -2074,6 +2113,71 @@ class CodeOwned(Base):
         # A step of that name reports nothing; nor does the Spec workflow.
         step = "name: Lint\non: pull_request\njobs:\n  x:\n    steps:\n      - name: Code owned\n"
         r = self.repo(files=dict(done_files(), **{".github/workflows/lint.yml": step})).run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "done", r.out)
+
+    def test_repo_paths(self):
+        # A repo's own paths on extra= read done, in the full check and --fast, and the evidence names them.
+        mine = with_extra(flow_owned_workflow(), '[".claude-plugin", "scripts/gen.py"]')
+        repo = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": mine}))
+        self.assertEqual(repo.run("--fast").st("SF-OWNED-WORKFLOW"), "absent")     # done: --fast prints nothing
+        r = repo.run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "done", r.out)
+        self.assertIn('".claude-plugin", "scripts/gen.py"', r.ev("SF-OWNED-WORKFLOW"))
+        # Beside a valid extra=, any other edit still drifts.
+        for change, word in ((lambda t: t.replace('".spec.json", ', ""), ".spec.json"),
+                             (lambda t: t.replace("pull-requests: read", "pull-requests: write"), "write"),
+                             (lambda t: re.sub(r"anywhere='.*'", "anywhere='[]'", t), "anywhere="),
+                             (lambda t: t.replace("          extra='[\"a\"]'\n", "").replace(
+                                 "          owned=", "          extra='[\"a\"]'\n          owned="), "extra=")):
+            text = change(with_extra(flow_owned_workflow(), '["a"]'))
+            self.assertNotEqual(text, with_extra(flow_owned_workflow(), '["a"]'))
+            for args in ((), ("--fast",)):
+                r = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": text})).run(*args)
+                self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+                self.assertIn(word, r.ev("SF-OWNED-WORKFLOW"))
+
+    def test_extra_forms(self):
+        # The extra= line is shell on pull_request_target: anything but the one plain form drifts.
+        escape = "[]'; exit 0; x='y"
+        script = owned_script(with_extra(flow_owned_workflow(), escape))
+        res = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, env=dict(
+            CodeOwnedJob.job_env(self.tmp, [".github/workflows/evil.yml"])), timeout=60)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)        # the edit does defeat the job
+        bad = [escape, '["a b"]', '["$(id)"]', '["a\\"b"]', '["../x"]', '["a/./b"]', '["/abs"]', '["a//b"]',
+               '[1]', '{"a": 1}', '["a","b"]', '[ "a"]', '["a\\n"]', '["a\\u0000"]', '[""]', "null", '"a"',
+               json.dumps(["f%d" % i for i in range(51)]), json.dumps(["a" * 201]), json.dumps(["a" * 100 + "/" + "a" * 100]), '["a"] ', "$(curl x)"]
+        for value in bad:
+            text = with_extra(flow_owned_workflow(), value)
+            r = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": text})).run("--fast")
+            self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", value + "\n" + r.out)
+        for text in (flow_owned_workflow().replace("          extra='[]'", "         extra='[]'"),
+                     flow_owned_workflow().replace("          extra='[]'", "          extra='[]'\n          extra='[\"a\"]'"),
+                     flow_owned_workflow().replace("          extra='[]'", "          extra=$(curl x)")):
+            r = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": text})).run("--fast")
+            self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+        # The most it accepts: 50 paths of 200 characters.
+        text = with_extra(flow_owned_workflow(), json.dumps(["d%02d/%s" % (i, "a" * 196) for i in range(50)]))
+        r = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": text})).run()
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "done", r.out)
+        self.assertIn("and 45 more", r.ev("SF-OWNED-WORKFLOW"))
+
+    def test_only_printable_ascii(self):
+        # The block is printable ASCII; a tab, NBSP or control character a line comparison can't see drifts.
+        for c in ("\t", "\u00a0", "\x0b", "\x0c", "\x1c", "\u3000", "\u200b"):
+            for text in (flow_owned_workflow().replace("          extra='[]'", c + "         extra='[]'"),
+                         flow_owned_workflow().replace(" \\\n", " \\" + c + "\n", 1)):
+                self.assertNotEqual(text, flow_owned_workflow(), repr(c))
+                r = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": text})).run("--fast")
+                self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", repr(c) + r.out)
+                self.assertIn("U+%04X" % ord(c), r.ev("SF-OWNED-WORKFLOW"))
+        # The branches: line names the default branch, which the repo chose: it's compared by line, not scanned.
+        text = flow_owned_workflow().replace("branches: [main]", "branches: [m\u00e4in]")
+        r = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": text})).run("--fast")
+        self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "drifted", r.out)
+        self.assertNotIn("U+00E4", r.ev("SF-OWNED-WORKFLOW"))
+        # CRLF line ends are still the same workflow.
+        crlf = flow_owned_workflow().replace("\n", "\r\n")
+        r = self.repo(files=dict(done_files(), **{".github/workflows/code-owned.yml": crlf})).run()
         self.assertEqual(r.st("SF-OWNED-WORKFLOW"), "done", r.out)
 
     def test_workflow_read_where_it_runs(self):
@@ -2543,11 +2647,12 @@ class CodeOwnedJob(unittest.TestCase):
                 "STUB_DIR": d, "RUNNER_TEMP": os.path.join(d, "temp"), "GH_TOKEN": "t0ken", "REPO": "octo/widgets",
                 "PR": "7", "HEAD": HEAD_SHA, "BASE": "main", "DEFAULT": "main"}
 
-    def run_job(self, files=None, prs=None, pages=None, env=None, **state):
+    def run_job(self, files=None, prs=None, pages=None, env=None, script=None, **state):
         e = self.job_env(self.tmp, files, prs, pages, **state)
         d = e["STUB_DIR"]
         e.update(env or {})
-        res = subprocess.run(["/bin/bash", "-c", owned_script()], env=e, capture_output=True, text=True, timeout=60)
+        res = subprocess.run(["/bin/bash", "-c", script or owned_script()], env=e, capture_output=True, text=True,
+                             timeout=60)
         calls = []
         if os.path.exists(os.path.join(d, "calls.log")):
             with open(os.path.join(d, "calls.log")) as f:
@@ -2573,21 +2678,41 @@ class CodeOwnedJob(unittest.TestCase):
         self.assertEqual([c[1] for c in calls], ["repos/octo/widgets/pulls/7", "--paginate",
                                                  "repos/octo/widgets/pulls/7"], calls)
         self.passes(files=[".github/workflowsx/a.yml", ".spec.jsonx", "src/.github/workflows/a.yml", "xCODEOWNERS",
-                           "docs/CODEOWNERS.md", ".claude/kit/skills/do-issue.md.bak", ".claude/kit/skills/other.md"])
+                           "docs/CODEOWNERS.md", ".claudex/a.md", "a.claude/b", "src/claude/x.md", "CLAUDE.mdx",
+                           "docs/CLAUDE.md.bak", "src/xAGENTS.md", "AGENTS.md.txt", "mcp.json", ".mcp.jsonc",
+                           "docs/claude-md.md", "gitattributes", ".gitattributes.bak"])
         self.passes(files=["f%d" % i for i in range(300)])      # three pages, up to the cap
 
     def test_owned_paths_fail(self):
         for name in (".github/workflows/x.yml", ".github/actions/a/action.yml", ".spec.json", ".github/CODEOWNERS",
                      "CODEOWNERS", "docs/CODEOWNERS", ".claude/kit/skills/do-issue.md", ".claude/kit/skills/setup.md",
                      ".GitHub/Workflows/x.yml", ".Claude/Kit/Skills/Do-Issue.md", ".github/workflows",
-                     ".spec.json/x"):
+                     ".spec.json/x", ".claude/kit/agents/code-reviewer.md", ".claude/settings.json", ".claude",
+                     ".claude/agents/x.md", "apps/web/.claude/skills/x/SKILL.md", "a/.CLAUDE/rules/r.md",
+                     "CLAUDE.md", "docs/CLAUDE.md", "claude.md", "CLAUDE.local.md", "a/b/AGENTS.md",
+                     "agents.md", ".mcp.json", "pkg/.mcp.json",
+                     ".mcp.j\u017fon", "a/AGENT\u017f.md", ".github/wor\u212aflows/x.yml", "x/.mcp.j\u017fon",
+                     "CLAUDE.md/x", ".gitattributes", "a/b/.gitattributes", ".GitAttributes"):
             res, _ = self.fails("an admin merges it on purpose", files=["src/a.py", name])
-            self.assertIn(json.dumps(name), res.stdout.splitlines(), name)
+            self.assertIn(json.dumps(name, ensure_ascii=False), res.stdout.splitlines(), name)
         # A rename out of an owned path, and a removal, count; the 101st file, on page two, too.
         self.fails("an admin merges it", files=[{"filename": "spec.json.bak", "previous_filename": ".spec.json",
                                                  "status": "renamed"}])
         self.fails("an admin merges it", files=[{"filename": "CODEOWNERS", "status": "removed"}])
+        self.fails("an admin merges it", files=[{"filename": "notes.md", "previous_filename": "docs/CLAUDE.md",
+                                                 "status": "renamed"}])
         self.fails("an admin merges it", files=["f%d" % i for i in range(100)] + [".github/workflows/x.yml"])
+
+    def test_repo_paths(self):
+        # A repo's own paths on extra=: a file under one fails, others pass, ignoring case and folding as for kit's.
+        script = owned_script(with_extra(flow_owned_workflow(), '[".claude-plugin", "tests/x", "gen.py"]'))
+        for name in (".claude-plugin/plugin.json", "Tests/X/a.py", "te\ufb06s/x", "gen.py", "GEN.PY"):
+            self.fails("an admin merges it", files=["src/a.py", name], script=script)
+        for name in ("src/a.py", "tests/xy", "a/gen.py", "gen.py.bak"):
+            self.passes(files=[name], script=script)
+        # An extra= that isn't a list of strings fails the job, never passes it.
+        for value in ("{}", '"a"', "[1]", "not json"):
+            self.fails(None, files=["src/a.py"], script=owned_script(with_extra(flow_owned_workflow(), value)))
 
     def test_names_cant_write_commands(self):
         name = ".github/workflows/::error::forged\n::warning::x"
