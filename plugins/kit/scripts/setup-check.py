@@ -15,6 +15,10 @@ Without --fast, when rig's ~/.claude/rig/machine-state.py is installed, it also 
 read-only `ready` check on the repo and prints each item that isn't ok on a `machine` line, with
 its fix. Those lines are about this machine, not the repo: they change no status or exit code.
 
+Without --fast, an `up-to-date:` line says whether any rule on the default branch requires branches to
+be up to date before merging, and which ones, from what the check already reads: required, not
+required, or unknown and why. It's information, not a check: it changes no status, count or exit code.
+
 Exit status: 0 nothing missing, drifted or unchecked; 1 something is; 2 a usage error or a
 repo it can't read. Run it with python3 -I -B. It needs Python 3.9 or later and nothing outside
 the standard library.
@@ -645,6 +649,9 @@ class Check:
         self.labels_partial = False
         self.installed = None
         self.personal = False
+        self.uptodate = None   # (label, source, required check names) for each rule requiring up-to-date branches
+        self.uptodate_hidden = None    # why some of the protection can't be read, when it can't
+        self.uptodate_why = "not read"
 
     def set(self, cid, status, evidence=""):
         self.res[cid] = (status, evidence)
@@ -1478,6 +1485,7 @@ class Check:
             why = self.origin_why or self.repo_why()
             for cid in gh_ids:
                 self.set(cid, "unchecked", why)
+            self.uptodate_why = "GitHub couldn't be read (%s)" % why
             return
         # SF-LABEL
         label = (cfg or {}).get("label", "no-spec-impact") if isinstance(cfg, dict) else "no-spec-impact"
@@ -1603,6 +1611,7 @@ class Check:
             if self.rq("repository", f) is None or self.field_error("repository", f):
                 for cid in ids:
                     self.set(cid, "unchecked", "can't read the default branch's protection (%s)" % self.repo_why(f))
+                self.uptodate_why = "can't read the default branch's protection (%s)" % self.repo_why(f)
                 return
         admin = self.rq("repository", "viewerPermission") == "ADMIN"
         self.admin = admin
@@ -1615,11 +1624,16 @@ class Check:
         sources = self.rules_for_default()
         spec_req, any_src, strict, ff, dele, codeowner, prs = [], [], [], [], [], [], []
         owned, names_spec = [], set()     # (label, kind, source, from Actions) requiring Code owned; ids naming Spec
+        uptodate = []                     # (label, source, check names) for every rule requiring up-to-date branches
         for label, kind, d in sources:
             if kind == "ruleset":
                 for rule in (d.get("rules") or {}).get("nodes") or []:
                     t, p = rule.get("type"), rule.get("parameters") or {}
                     if t == "REQUIRED_STATUS_CHECKS":
+                        names = [c.get("context") for c in p.get("requiredStatusChecks") or []]
+                        # GitHub applies a ruleset's up-to-date setting only when it requires at least one check.
+                        if p.get("strictRequiredStatusChecksPolicy") and names:
+                            uptodate.append((label, id(d), names))
                         for c in p.get("requiredStatusChecks") or []:
                             if c.get("context") == OWNED:
                                 owned.append((label, kind, d, c.get("integrationId") == ACTIONS_APP))
@@ -1642,6 +1656,8 @@ class Check:
                             codeowner.append((label, kind, self.codeowner_held(d),
                                               p.get("dismissStaleReviewsOnPush") is True))
             else:
+                if d.get("requiresStatusChecks") and d.get("requiresStrictStatusChecks"):
+                    uptodate.append((label, id(d), [c.get("context") for c in d.get("requiredStatusChecks") or []]))
                 if d.get("requiresStatusChecks"):
                     for c in d.get("requiredStatusChecks") or []:
                         if c.get("context") == OWNED:
@@ -1665,6 +1681,9 @@ class Check:
                                       d.get("dismissesStaleReviews") is True))
         where = lambda xs: ", ".join(sorted({x if isinstance(x, str) else x[0] for x in xs}))
         self.spec_named = bool(spec_req or any_src)
+        self.uptodate = uptodate
+        self.uptodate_hidden = None if not self.protection_hidden else "it needs admin" if not admin else \
+            "GitHub returned an error for part of it"
         # SPEC
         if spec_req:
             self.set("SF-PROTECT-SPEC", "done", "Spec required from GitHub Actions by " + where(spec_req))
@@ -2255,6 +2274,38 @@ class Check:
                 line += "; fix: " + json.dumps(clean(i["fix"], 200), ensure_ascii=False)
             self.machine.append(line)
 
+    def uptodate_line(self):
+        """Whether a rule on the default branch requires branches to be up to date before merging: information
+        for kit:setup's report, from what check_protection read, never a status."""
+        name = self.rq("repository", "defaultBranchRef", "name")
+        branch = q(name, 40) if name else "the default branch"
+        if self.uptodate is None:
+            return "up-to-date: unknown: " + clean(self.uptodate_why, 200)
+        checks = {}                     # by source, so two rulesets of one name stay two
+        for label, src, names in self.uptodate:
+            have = checks.setdefault((label, src), [])
+            for n in names:
+                if n not in have:
+                    have.append(n)
+        parts = []
+        for label, src in sorted(checks, key=lambda k: k[0]):
+            names = checks[(label, src)]
+            if names:
+                parts.append("%s (checks: %s)" % (label, ", ".join(q(n, 40) for n in names[:5]) + (
+                    " and %d more" % (len(names) - 5) if len(names) > 5 else "")))
+        # GitHub's docs say a ruleset's setting needs a required check to apply (rulesets without one aren't
+        # collected), and don't say what classic protection does without one.
+        bare = "classic protection asks for it but names no check, and GitHub's docs don't say whether it applies then"
+        if parts:
+            return "up-to-date: required: branches must be up to date before merging into %s, by %s%s" % (
+                branch, "; ".join(parts), "; " + bare if len(parts) < len(checks) else "")
+        if checks:
+            return "up-to-date: unknown: " + bare
+        if self.uptodate_hidden:
+            return ("up-to-date: unknown: no rule this check can read requires it, but some of %s's protection "
+                    "can't be read (%s)" % (branch, self.uptodate_hidden))
+        return "up-to-date: not required: no rule on %s requires branches to be up to date before merging" % branch
+
     def report(self):
         out = []
         p = out.append
@@ -2304,6 +2355,8 @@ class Check:
             shown += 1
         for w in self.warnings:
             p("warning: " + w)
+        if not self.fast:
+            p(self.uptodate_line())
         for ln in self.machine or []:
             p(ln)
         counts = {}
