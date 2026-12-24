@@ -193,9 +193,30 @@ gc="git"
 # This checkout's .gitmodules, or the person's config, could set a submodule's
 # ignore = all and hide its move.
 dx=" --no-textconv --no-ext-diff --ignore-submodules=none" sm=(--ignore-submodules=none)
+# In default permission mode --no-textconv and --ignore-submodules=none each
+# make a read: line ask for approval, so a checked-out branch's lines carry
+# them only when its diff needs them.
+needs() { # <diff args...>: the flags the read: line for that diff needs
+  local f="" sub="" a v drv
+  if D --raw --no-renames "${sm[@]}" "$@" "${ps[@]}" | grep -qE '^:(160000 |[0-7]{6} 160000 )'; then
+    sub=" --ignore-submodules=none"
+  fi
+  while IFS= read -r -d '' a && IFS= read -r -d '' a && IFS= read -r -d '' v; do
+    case $v in unspecified|set|unset) continue ;; esac
+    drv=$v
+    if [[ ! $drv =~ ^[A-Za-z0-9._-]+$ ]] || [[ -n $(G config --get "diff.$drv.textconv") ]]; then
+      f=" --no-textconv"; break
+    fi
+  done < <(D --name-only -z --no-renames "${sm[@]}" "$@" "${ps[@]}" | G check-attr -z --stdin diff)
+  printf '%s' "$f --no-ext-diff$sub"
+}
 reads=()
-[[ $ncommits -eq 0 ]] || reads+=("$gc diff$dx $mb $head -- :/$qx")
-[[ -z $tracked_dirty ]] || reads+=("$gc diff$dx $head -- :/$qx")
+if [[ -n $hd ]]; then
+  [[ $ncommits -eq 0 ]] || reads+=("$gc diff$dx $mb $head -- :/$qx")
+else
+  [[ $ncommits -eq 0 ]] || reads+=("$gc diff$(needs "$mb" "$head") $mb $head -- :/$qx")
+  [[ -z $tracked_dirty ]] || reads+=("$gc diff$(needs "$head") $head -- :/$qx")
+fi
 
 warnings=()
 CAP=200
