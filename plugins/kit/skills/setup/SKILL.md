@@ -60,6 +60,8 @@ Lead with what needs doing: the missing and drifted lines first, then unchecked 
 
 Then, under a heading of their own, the `machine` lines, if there are any: each item rig's check found not ok, with its status, detail and fix as printed, or the one `machine unchecked` line saying why it couldn't run. A `none` item (a repo with no ports.md row) counts as ready: it matters only before the repo listens on a port. They're this machine's state, not the repo's setup: they change no status or count, steps 4 and 5 propose nothing for them, and they don't stop step 7. A fix they print is the person's to run in their own terminal: give it to them, and never run it, or a command that does the same, unless they ask you to. When the output has no `machine` lines, rig's script isn't installed or this was `--fast`: say nothing about machine state.
 
+Then the `up-to-date:` line, as printed: whether any rule on the default branch requires branches to be up to date before merging, which rules, and which checks each requires; or that none does; or that it's unknown, and why. It reads every rule, whatever the repo's spec-flow opt-outs. Where one requires it, a PR whose base has moved since it was pushed can't merge until the base is brought in (`/kit:land`, or GitHub's **Update branch**). It's information, not a step: it changes no status or count, steps 4 and 5 propose nothing for it, and it doesn't stop step 7. `--fast` doesn't print it.
+
 Change nothing yet. When nothing reads missing or drifted, go to step 7; otherwise go on to step 4.
 
 ## 4. Decide the parts

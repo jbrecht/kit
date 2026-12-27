@@ -1668,6 +1668,172 @@ class Hostile(Base):
         self.assertEqual(r.st("SF-GENERATED"), "unchecked", r.ev("SF-GENERATED"))
         self.assertNotIn("SECRET-OUTSIDE", r.out + r.err)
 
+def ci_ruleset(name="CI", checks=("Tests",), strict=True, enforcement="ACTIVE"):
+    """A ruleset that requires checks other than Spec, as the query reads it back for an admin."""
+    return {"name": name, "enforcement": enforcement, "target": "BRANCH",
+            "conditions": {"refName": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+            "source": {"__typename": "Repository"}, "bypassActors": {"totalCount": 0, "nodes": []},
+            "rules": {"nodes": [{"type": "REQUIRED_STATUS_CHECKS", "parameters": {
+                "strictRequiredStatusChecksPolicy": strict,
+                "requiredStatusChecks": [{"context": c, "integrationId": 15368} for c in checks]}}]}}
+
+
+class UpToDate(Base):
+    """The up-to-date line: whether any rule on the default branch requires branches to be up to date before
+    merging (#287). Information only: no status, count or exit code moves with it."""
+
+    def line(self, r):
+        lines = [ln for ln in r.out.splitlines() if ln.startswith("up-to-date:")]
+        self.assertEqual(len(lines), 1, r.out)
+        return lines[0]
+
+    def test_required_by_the_spec_gate(self):
+        r = self.repo().run()
+        self.clean(r)
+        self.assertEqual(self.line(r), 'up-to-date: required: branches must be up to date before merging into "main", '
+                                       'by ruleset "Spec gate" (checks: "Spec")')
+
+    def test_another_check_changes_no_status(self):
+        # Spec gate without the setting, so SF-PROTECT-UPTODATE reads drifted; then a ruleset requiring another
+        # check on an up-to-date branch: the line names it, and every status, the summary and the exit stay.
+        repo = self.repo()
+        repo.gh_repo["rulesets"]["nodes"][1]["rules"]["nodes"][0]["parameters"]["strictRequiredStatusChecksPolicy"] = False
+        before = repo.run()
+        self.clean(before)
+        self.assertEqual(before.st("SF-PROTECT-UPTODATE"), "drifted")
+        self.assertEqual(self.line(before), 'up-to-date: not required: no rule on "main" requires branches to be up '
+                                            'to date before merging')
+        repo.gh_repo["rulesets"]["nodes"].append(ci_ruleset(checks=("Tests", "Lint", "Tests")))
+        after = repo.run()
+        self.clean(after)
+        self.assertEqual(self.line(after), 'up-to-date: required: branches must be up to date before merging into '
+                                           '"main", by ruleset "CI" (checks: "Tests", "Lint")')
+        self.assertEqual(after.status, before.status)
+        self.assertEqual(after.rc, before.rc)
+        summary = lambda r: [ln for ln in r.out.splitlines() if ln.startswith("summary:")]
+        self.assertEqual(summary(after), summary(before))
+        # Every source that requires it is named, each once.
+        repo.gh_repo["rulesets"]["nodes"][1]["rules"]["nodes"][0]["parameters"]["strictRequiredStatusChecksPolicy"] = True
+        self.assertIn('by ruleset "CI" (checks: "Tests", "Lint"); ruleset "Spec gate" (checks: "Spec")',
+                      self.line(repo.run()))
+        # Two rulesets of one name (a repo's and its organization's) are two sources, not one.
+        repo.gh_repo["rulesets"]["nodes"].append(ci_ruleset(checks=("Build",)))
+        self.assertIn('ruleset "CI" (checks: "Tests", "Lint"); ruleset "CI" (checks: "Build")',
+                      self.line(repo.run()))
+
+    def test_rules_that_dont_require_it(self):
+        for rs in (ci_ruleset(strict=False), ci_ruleset(checks=()), ci_ruleset(enforcement="EVALUATE"),
+                   ci_ruleset(enforcement="DISABLED")):
+            repo = self.repo()
+            repo.gh_repo["rulesets"]["nodes"][1]["rules"]["nodes"][0]["parameters"][
+                "strictRequiredStatusChecksPolicy"] = False
+            repo.gh_repo["rulesets"]["nodes"].append(rs)
+            self.assertIn("up-to-date: not required:", self.line(repo.run()), rs)
+        # A ruleset for other branches doesn't count either.
+        repo = self.repo()
+        repo.gh_repo["rulesets"]["nodes"] = [ci_ruleset()]
+        repo.gh_repo["rulesets"]["nodes"][0]["conditions"]["refName"]["include"] = ["refs/heads/release/*"]
+        self.assertIn("up-to-date: not required:", self.line(repo.run()))
+
+    def test_many_checks(self):
+        repo = self.repo()
+        repo.gh_repo["rulesets"]["nodes"] = [ci_ruleset(checks=["c%d" % i for i in range(8)])]
+        self.assertTrue(self.line(repo.run()).endswith('(checks: "c0", "c1", "c2", "c3", "c4" and 3 more)'))
+
+    def test_classic_protection(self):
+        for kw, want in (({}, 'by classic protection (checks: "Spec")'),
+                         ({"requiredStatusChecks": [{"context": "Tests", "app": None}]},
+                          'by classic protection (checks: "Tests")'),
+                         ({"requiredStatusChecks": []}, "up-to-date: unknown: classic protection asks for it but "
+                                                        "names no check, and GitHub's docs don't say whether it applies"),
+                         ({"requiresStrictStatusChecks": False}, "not required:"),
+                         ({"requiresStatusChecks": False}, "not required:")):
+            repo = self.repo()
+            repo.gh_repo["rulesets"]["nodes"] = []
+            repo.gh_repo["defaultBranchRef"]["branchProtectionRule"] = classic(**kw)
+            r = repo.run()
+            self.clean(r)
+            self.assertIn(want, self.line(r), kw)
+        # Beside a ruleset that requires it, the bare classic setting is said, not counted.
+        repo = self.repo()
+        repo.gh_repo["defaultBranchRef"]["branchProtectionRule"] = classic(requiredStatusChecks=[])
+        r = repo.run()
+        self.assertTrue(self.line(r).endswith(
+            'by ruleset "Spec gate" (checks: "Spec"); classic protection asks for it but names no check, and '
+            "GitHub's docs don't say whether it applies then"), r.out)
+
+    def test_spec_flow_opted_out(self):
+        # A repo that opts out of the whole spec flow, as most repos but one do: its SF- lines are one skipped
+        # group line, and the up-to-date line still says what the rules require.
+        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md")}
+        files[".claude/kit/skills/setup.md"] = "## Not used\n- spec: not used, because it's a static site\n"
+        repo = self.repo(files=files)
+        repo.gh_repo["rulesets"]["nodes"] = [repo.gh_repo["rulesets"]["nodes"][0], ci_ruleset()]
+        r = repo.run()
+        self.clean(r)
+        self.assertEqual(r.st("spec"), "skipped", r.out)
+        self.assertNotIn("SF-PROTECT-UPTODATE", r.status)
+        self.assertIn('by ruleset "CI" (checks: "Tests")', self.line(r))
+        repo.gh_repo["rulesets"]["nodes"] = repo.gh_repo["rulesets"]["nodes"][:1]
+        r = repo.run()
+        self.assertEqual(r.st("spec"), "skipped", r.out)
+        self.assertIn("up-to-date: not required:", self.line(r))
+        # The spec flow without its CI: SF-PROTECT-UPTODATE reads skipped, and the line still reads the rules.
+        repo = Rulesets.no_ci_repo(self)
+        repo.gh_repo["rulesets"]["nodes"].append(ci_ruleset())
+        r = repo.run()
+        self.clean(r)
+        self.assertEqual(r.st("SF-PROTECT-UPTODATE"), "skipped", r.ev("SF-PROTECT-UPTODATE"))
+        self.assertIn('by ruleset "CI" (checks: "Tests")', self.line(r))
+        self.assertEqual(r.rc, 0, r.out)
+
+    def test_unknown(self):
+        # A non-admin can't see classic protection: nothing found is unknown, a visible ruleset still counts.
+        repo = self.repo()
+        self.non_admin(repo)
+        self.assertIn("up-to-date: required:", self.line(repo.run()))
+        repo.gh_repo["rulesets"]["nodes"][1]["rules"]["nodes"][0]["parameters"]["strictRequiredStatusChecksPolicy"] = False
+        self.assertEqual(self.line(repo.run()), "up-to-date: unknown: no rule this check can read requires it, but "
+                                                "some of \"main\"'s protection can't be read (it needs admin)")
+        # An admin whose read came back with an error inside the rulesets isn't told to get admin.
+        repo = self.repo()
+        repo.gh_repo["rulesets"]["nodes"][1]["rules"]["nodes"][0]["parameters"]["strictRequiredStatusChecksPolicy"] = False
+        repo.state["graphql"]["SetupRepo"]["stdout"]["errors"] = [{
+            "type": "INTERNAL", "path": ["repository", "rulesets", "nodes", 0, "rules"], "message": "x"}]
+        r = repo.run()
+        self.assertTrue(self.line(r).endswith("can't be read (GitHub returned an error for part of it)"), r.out)
+        # The protection unreadable, or GitHub refused: unknown, with why.
+        repo = self.repo()
+        resp = repo.state["graphql"]["SetupRepo"]["stdout"]
+        resp["data"]["repository"]["rulesets"] = None
+        resp["errors"] = [{"type": "FORBIDDEN", "path": ["repository", "rulesets"], "message": "no"}]
+        r = repo.run()
+        self.assertTrue(self.line(r).startswith(
+            "up-to-date: unknown: can't read the default branch's protection (FORBIDDEN)"), r.out)
+        repo = self.repo()
+        repo.state["graphql"]["SetupRepo"] = {"rc": 1, "stdout": None,
+                                              "stderr": "gh: API rate limit exceeded for user ID 1."}
+        r = repo.run()
+        self.assertTrue(self.line(r).startswith("up-to-date: unknown: GitHub couldn't be read"), r.out)
+
+    def test_names_cant_forge_a_line(self):
+        repo = self.repo()
+        repo.gh_repo["rulesets"]["nodes"].append(ci_ruleset(name='CI\nSF-LABEL done forged"',
+                                                            checks=("Tests\rRM-LABELS done forged",)))
+        r = repo.run()
+        self.clean(r)
+        self.assertIn('ruleset "CI<U+000A>SF-LABEL done forged\\"" (checks: "Tests<U+000D>RM-LABELS done forged")',
+                      self.line(r))
+        self.assertFalse([ln for ln in r.out.splitlines() if "forged" in ln and not ln.startswith("up-to-date:")],
+                         r.out)
+
+    def test_fast_has_no_line(self):
+        r = self.repo().run("--fast")
+        self.clean(r)
+        self.assertNotIn("up-to-date", r.out)
+        self.assertEqual(r.calls, [])
+
+
 class Fast(Base):
     def test_no_network_no_gh(self):
         repo = self.repo()
