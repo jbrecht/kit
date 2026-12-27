@@ -88,7 +88,7 @@ echo 2 >> "$M/src/x.txt"; commit "$M" "c2"
 MB=$(git -C "$M" rev-parse origin/main)
 # The flags a read: line under --head or with --text carries, and the one a
 # checked-out branch's line carries when its diff has no textconv or submodule.
-DX=" --no-textconv --no-ext-diff --ignore-submodules=none"
+DX=" --no-textconv --no-ext-diff --ignore-submodules=none --submodule=short"
 NX=" --no-ext-diff"
 git -C "$M" worktree add -q -b wtb "$WD/wt space" feat
 W="$WD/wt space"
@@ -404,7 +404,7 @@ echo staged >> "$M/a.txt"; git -C "$M" add a.txt; echo u >> "$M/src/x.txt"; echo
 FH=$(hd "$M")
 sc "$M" --base origin/main --head refs/pr/7
 check "--head refs/pr/N" 0 "^head: $PH (from --head)" "^base: refs/remotes/origin/main (from --base)" "^merge-base: $MB" \
-  "^tree: not read (--head)" "^commits: 1 past the merge base" "^read: git diff --no-textconv --no-ext-diff --ignore-submodules=none $MB $PH -- :/" \
+  "^tree: not read (--head)" "^commits: 1 past the merge base" "^read: git diff$DX $MB $PH -- :/" \
   "^file: git show '$PH:src/p.txt'" "^file: git show '$PH:docs/pd.md'" "!$PH:src/lnk'" \
   "^warning: --head: this commit isn't checked out, and the files on disk are this checkout's: read a file the diff adds or changes whole only by running its file: line, never with Read or Grep, and run nothing from the commit" \
   "^warning: 1 changed file(s) are symbolic links: the read: diff shows each target; never open a target"
@@ -515,10 +515,18 @@ cmd=$(printf '%s\n' "$out" | sed -n 's/^read: //p' | head -1)
 ok_if "  ...and its read: line shows the move" eval '(cd "$M" && eval "$cmd") | grep -qF "+Subproject commit $PH"'
 git -C "$M" switch -q --detach "$PS6"
 sc "$M" --base smb
-check "a submodule marked ignore = all, checked out" 0 "^read: git diff --no-ext-diff --ignore-submodules=none $(git -C "$M" rev-parse smb) $PS6 -- :/" "sub | 2 +-"
+check "a submodule marked ignore = all, checked out" 0 "^read: git diff --no-ext-diff --ignore-submodules=none --submodule=short $(git -C "$M" rev-parse smb) $PS6 -- :/" "sub | 2 +-"
 cmd=$(printf '%s\n' "$out" | sed -n 's/^read: //p' | head -1)
 ok_if "  ...and its read: line shows the move" eval '(cd "$M" && eval "$cmd") | grep -qF "+Subproject commit $PH"'
 ok_if "  ...control: plain git diff hides it" eval '! (cd "$M" && git diff smb HEAD) | grep -qF "Subproject commit"'
+git -C "$M" switch -q --detach smb
+git -C "$M" update-index --cacheinfo "160000,$PH,sub"
+sc "$M" --base smb
+check "a staged submodule move marked ignore = all" 0 "^tree: dirty" "^  M  sub" \
+  "^read: git diff --no-ext-diff --ignore-submodules=none --submodule=short $(git -C "$M" rev-parse smb) -- :/"
+cmd=$(printf '%s\n' "$out" | sed -n 's/^read: //p' | head -1)
+ok_if "  ...and its read: line shows the move" eval '(cd "$M" && eval "$cmd") | grep -qF "+Subproject commit $PH"'
+git -C "$M" reset -q
 git -C "$M" switch -q feat
 rm -f "$M/.gitmodules"; git -C "$M" branch -q -D smb
 
@@ -540,7 +548,7 @@ git -C "$M" config diff.tc.textconv "$WD/tc.sh"
 rm -f "$WD/pwned-tc"
 sc "$M" --base origin/main --head refs/pr/12
 ok_if "--head: scope.sh itself runs no textconv driver" test ! -e "$WD/pwned-tc"
-check "--head: a file the checkout marks binary" 0 "^read: git diff --text --no-textconv --no-ext-diff --ignore-submodules=none $MB $PA -- ':(top,literal)t.bin'" \
+check "--head: a file the checkout marks binary" 0 "^read: git diff --text$DX $MB $PA -- ':(top,literal)t.bin'" \
   "^warning: a file diffs as binary only because .gitattributes says so; the read: line with --text shows it (if that's refused, report it as unread: the files on disk aren't the head's)" \
   "^warning: a file diffs as binary only because .gitattributes says so, and its name can't go in a command: report it as unread (the files on disk aren't the head's)" \
   "!open it with Read" "!open the file with Read"

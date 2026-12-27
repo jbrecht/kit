@@ -178,8 +178,10 @@ D() { GIT_INDEX_FILE=$tmpidx G diff --no-ext-diff --no-textconv "$@"; }
 ncommits=$(G rev-list --count "$mb..$head") || die 4 "git rev-list failed"
 status="" tracked_dirty="" untracked=""
 if [[ -z $hd ]]; then
-  status=$(G status --porcelain -uall) || die 4 "git status failed"
-  tracked_dirty=$(D --name-only HEAD --) || die 4 "git diff failed"
+  # dirty, not all: a submodule's move shows even when config or .gitmodules
+  # hides it, and files changed inside a submodule don't count.
+  status=$(G status --porcelain -uall --ignore-submodules=dirty) || die 4 "git status failed"
+  tracked_dirty=$(D --name-only --ignore-submodules=dirty HEAD --) || die 4 "git diff failed"
   untracked=$(G ls-files -o --exclude-standard --) || die 4 "git ls-files failed"
 fi
 
@@ -191,15 +193,16 @@ gc="git"
 # A reviewer reads the files' own bytes: no textconv or external diff driver
 # runs on them, and under --head the commit is someone else's.
 # This checkout's .gitmodules, or the person's config, could set a submodule's
-# ignore = all and hide its move.
-dx=" --no-textconv --no-ext-diff --ignore-submodules=none" sm=(--ignore-submodules=none)
+# ignore = all and hide its move, and diff.submodule = diff would diff its
+# files with the drivers on.
+dx=" --no-textconv --no-ext-diff --ignore-submodules=none --submodule=short" sm=(--ignore-submodules=none)
 # In default permission mode --no-textconv and --ignore-submodules=none each
 # make a read: line ask for approval, so a checked-out branch's lines carry
 # them only when its diff needs them.
 needs() { # <diff args...>: the flags the read: line for that diff needs
   local f="" sub="" a v drv
-  if D --raw --no-renames "${sm[@]}" "$@" "${ps[@]}" | grep -qE '^:(160000 |[0-7]{6} 160000 )'; then
-    sub=" --ignore-submodules=none"
+  if D --raw --no-renames --ignore-submodules=dirty "$@" "${ps[@]}" | grep -qE '^:(160000 |[0-7]{6} 160000 )'; then
+    sub=" --ignore-submodules=none --submodule=short"
   fi
   while IFS= read -r -d '' a && IFS= read -r -d '' a && IFS= read -r -d '' v; do
     case $v in unspecified|set|unset) continue ;; esac
@@ -315,7 +318,7 @@ if has '(^"?|/)claude(\.local)?\.md"?$'; then
 fi
 if [[ ${#excl[@]} -gt 0 && -n $changed ]]; then
   kept=$( { [[ $ncommits -eq 0 ]] || G diff "${sm[@]}" --name-only "$mb" "$head" "${ps[@]}"
-            D --name-only HEAD "${ps[@]}"; G ls-files -o --exclude-standard "${ps[@]}"; } | sed '/^$/d' | sort -u)
+            D --name-only --ignore-submodules=dirty HEAD "${ps[@]}"; G ls-files -o --exclude-standard "${ps[@]}"; } | sed '/^$/d' | sort -u)
   nall=$(printf '%s\n' "$changed" | wc -l | tr -d ' ')
   nkept=$(printf '%s\n' "$kept" | sed '/^$/d' | wc -l | tr -d ' ')
   if [[ $nkept -eq 0 ]]; then
