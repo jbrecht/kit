@@ -602,6 +602,21 @@ printf '*.txt diff=python\n*.tc diff=tc\n' > "$M/.gitattributes"
 echo more >> "$M/src/x.txt"
 sc "$M" --base origin/main
 check "a diff driver without textconv adds no --no-textconv" 0 "^read: git diff$NX $MB $(hd "$M") -- :/" "^read: git diff$NX $(hd "$M") -- :/"
+# check-attr prints a driver named unset as it prints -diff.
+printf '*.txt diff=unset\n' > "$M/.gitattributes"
+git -C "$M" config diff.unset.textconv "$WD/tc.sh"
+sc "$M" --base origin/main
+check "a textconv driver named unset" 0 "^read: git diff --no-textconv$NX $MB $(hd "$M") -- :/" "^read: git diff --no-textconv$NX $(hd "$M") -- :/"
+cmd=$(printf '%s\n' "$out" | sed -n 's/^read: //p' | sed -n 2p)
+rm -f "$WD/pwned-tc"
+(cd "$M" && eval "$cmd") >/dev/null 2>&1
+ok_if "  ...and its uncommitted read: line doesn't run it" test ! -e "$WD/pwned-tc"
+(cd "$M" && git diff "$(hd "$M")" -- src/x.txt) >/dev/null 2>&1
+ok_if "  ...control: plain git diff runs it" test -e "$WD/pwned-tc"
+git -C "$M" config --unset diff.unset.textconv; rm -f "$WD/pwned-tc" "$M/.gitattributes"
+# The read: lines run in the caller's environment, where config scope.sh drops may set a textconv.
+out=$(cd "$M" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.x.textconv GIT_CONFIG_VALUE_0=cat "$BASH" "$SCOPE" --base origin/main 2>&1); rc=$?
+check "config from the environment adds --no-textconv" 0 "^read: git diff --no-textconv$NX $MB $(hd "$M") -- :/" "^read: git diff --no-textconv$NX $(hd "$M") -- :/"
 git -C "$M" checkout -q -- src/x.txt
 rm -f "$WD/pwned-tc" "$M/.gitattributes"; git -C "$M" config --unset diff.tc.textconv
 

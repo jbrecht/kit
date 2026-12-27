@@ -29,6 +29,11 @@ die() { printf 'scope.sh: %s\n' "$2" >&3; exit "$1"; }
 usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # Inherited git variables could point git at another repo, index or config.
+# Those that add config or attributes still reach the read: lines, which run
+# in the caller's environment, so note them first.
+envcfg=""
+case ${GIT_CONFIG_GLOBAL-/dev/null}${GIT_CONFIG_SYSTEM-/dev/null} in /dev/null/dev/null) ;; *) envcfg=1 ;; esac
+[[ ${GIT_CONFIG_COUNT:-0} == 0 && -z ${GIT_CONFIG_PARAMETERS-} && -z ${GIT_ATTR_SOURCE-} ]] || envcfg=1
 for v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
   case $v in GIT_CEILING_DIRECTORIES|GIT_DISCOVERY_ACROSS_FILESYSTEM) ;; *) unset "$v" ;; esac
 done
@@ -199,18 +204,20 @@ dx=" --no-textconv --no-ext-diff --ignore-submodules=none --submodule=short" sm=
 # In default permission mode --no-textconv and --ignore-submodules=none each
 # make a read: line ask for approval, so a checked-out branch's lines carry
 # them only when its diff needs them.
+# The textconvs the person's config sets, one config key a line.
+tcs=$'\n'$(G config --name-only --get-regexp '^diff\..*\.textconv$')$'\n'
 needs() { # <diff args...>: the flags the read: line for that diff needs
-  local f="" sub="" a v drv
+  local f="" sub="" a v
   if D --raw --no-renames --ignore-submodules=dirty "$@" "${ps[@]}" | grep -qE '^:(160000 |[0-7]{6} 160000 )'; then
     sub=" --ignore-submodules=none --submodule=short"
   fi
-  while IFS= read -r -d '' a && IFS= read -r -d '' a && IFS= read -r -d '' v; do
-    case $v in unspecified|set|unset) continue ;; esac
-    drv=$v
-    if [[ ! $drv =~ ^[A-Za-z0-9._-]+$ ]] || [[ -n $(G config --get "diff.$drv.textconv") ]]; then
-      f=" --no-textconv"; break
-    fi
-  done < <(D --name-only -z --no-renames "${sm[@]}" "$@" "${ps[@]}" | G check-attr -z --stdin diff)
+  if [[ -n $envcfg ]]; then f=" --no-textconv"
+  elif [[ $tcs != $'\n\n' ]]; then
+    # A value of set, unset or unspecified may also be a driver's name.
+    while IFS= read -r -d '' a && IFS= read -r -d '' a && IFS= read -r -d '' v; do
+      if [[ $tcs == *$'\n'"diff.$v.textconv"$'\n'* ]]; then f=" --no-textconv"; break; fi
+    done < <(D --name-only -z --no-renames "${sm[@]}" "$@" "${ps[@]}" | G check-attr -z --stdin diff)
+  fi
   printf '%s' "$f --no-ext-diff$sub"
 }
 reads=()
