@@ -210,7 +210,7 @@ tcs=$'\n'$(G config --name-only --get-regexp '^diff\..*\.textconv$')$'\n'
 dsub=$(G config --get diff.submodule)
 [[ -z $envcfg ]] || dsub=diff
 sub_re='^:(160000 |[0-7]{6} 160000 )'
-needs() { # <diff args...>: the flags the read: line for that diff needs; all of them if git fails
+needs() { # <diff args...>: the flags the read: line for that diff needs; a flag whose git call fails is added
   local f="" sub="" a v raw rd ok=""
   if ! raw=$(D --raw --no-renames --ignore-submodules=none "$@" "${ps[@]}"); then
     printf '%s' "$dx"; return
