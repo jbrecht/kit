@@ -30,8 +30,10 @@ WD=$(cd "$WD" && pwd -P)
 if [[ $keep -eq 1 ]]; then trap 'echo "kept $WD"' EXIT; else trap 'rm -rf "$WD"' EXIT; fi
 # The "outside git" case must hold even when a repo encloses $TMPDIR.
 export GIT_CEILING_DIRECTORIES=$WD
-# The harness's own git ignores the person's config; scope.sh reads it as usual.
+# The harness's own git ignores the person's config; scope.sh reads a
+# scratch home's, so a textconv in the runner's own config changes nothing.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+mkdir -p "$WD/home"; export HOME="$WD/home" XDG_CONFIG_HOME="$WD/home/.config"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 echo "bash $BASH_VERSION ($BASH)"
 echo "$(git --version)"
@@ -615,8 +617,30 @@ ok_if "  ...and its uncommitted read: line doesn't run it" test ! -e "$WD/pwned-
 ok_if "  ...control: plain git diff runs it" test -e "$WD/pwned-tc"
 git -C "$M" config --unset diff.unset.textconv; rm -f "$WD/pwned-tc" "$M/.gitattributes"
 # The read: lines run in the caller's environment, where config scope.sh drops may set a textconv.
-out=$(cd "$M" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.x.textconv GIT_CONFIG_VALUE_0=cat "$BASH" "$SCOPE" --base origin/main 2>&1); rc=$?
-check "config from the environment adds --no-textconv" 0 "^read: git diff --no-textconv$NX $MB $(hd "$M") -- :/" "^read: git diff --no-textconv$NX $(hd "$M") -- :/"
+: > "$WD/gc"
+for e in "GIT_CONFIG_COUNT=1" "GIT_CONFIG_PARAMETERS='x.y=z'" "GIT_ATTR_SOURCE=HEAD" "GIT_CONFIG_GLOBAL=$WD/gc" "GIT_CONFIG_SYSTEM=$WD/gc"; do
+  out=$(cd "$M" && env "$e" "$BASH" "$SCOPE" --base origin/main 2>&1); rc=$?
+  check "${e%%=*} in the environment adds --no-textconv" 0 "^read: git diff --no-textconv$NX $MB $(hd "$M") -- :/" "^read: git diff --no-textconv$NX $(hd "$M") -- :/"
+done
+# A submodule with files changed inside it: diff.submodule = diff would diff
+# them with the submodule's own drivers on, unless the line says --submodule=short.
+git init -q "$M/sub2"; printf '* diff=tc\n' > "$M/sub2/.gitattributes"; echo a > "$M/sub2/f.tc"; commit "$M/sub2" s2
+git -C "$M/sub2" config diff.tc.textconv "$WD/tc.sh"
+git -C "$M" add sub2 2>/dev/null; git -C "$M" commit -qm "add sub2"
+echo b >> "$M/sub2/f.tc"
+sc "$M" --base origin/main
+check "a submodule with changed files, no diff.submodule" 0 "^   M sub2" "^read: git diff$NX $(hd "$M") -- :/"
+git -C "$M" config diff.submodule diff
+sc "$M" --base origin/main
+check "a submodule with changed files, diff.submodule = diff" 0 "^read: git diff$NX --submodule=short $(hd "$M") -- :/"
+cmd=$(printf '%s\n' "$out" | sed -n 's/^read: //p' | sed -n 2p)
+rm -f "$WD/pwned-tc"
+(cd "$M" && eval "$cmd") >/dev/null 2>&1
+ok_if "  ...and its read: line doesn't run the submodule's textconv" test ! -e "$WD/pwned-tc"
+(cd "$M" && git diff "$(hd "$M")" -- :/) >/dev/null 2>&1
+ok_if "  ...control: plain git diff runs it" test -e "$WD/pwned-tc"
+git -C "$M" config --unset diff.submodule; rm -f "$WD/pwned-tc"
+git -C "$M" reset -q --hard HEAD~1; rm -rf "$M/sub2"
 git -C "$M" checkout -q -- src/x.txt
 rm -f "$WD/pwned-tc" "$M/.gitattributes"; git -C "$M" config --unset diff.tc.textconv
 
