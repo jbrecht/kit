@@ -29,6 +29,11 @@ die() { printf 'scope.sh: %s\n' "$2" >&3; exit "$1"; }
 usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # Inherited git variables could point git at another repo, index or config.
+# Those that add config or attributes still reach the read: lines, which run
+# in the caller's environment, so note them first.
+envcfg=""
+[[ ${GIT_CONFIG_GLOBAL-/dev/null} == /dev/null && ${GIT_CONFIG_SYSTEM-/dev/null} == /dev/null ]] || envcfg=1
+[[ ${GIT_CONFIG_COUNT:-0} == 0 && -z ${GIT_CONFIG_PARAMETERS-} && -z ${GIT_ATTR_SOURCE-} ]] || envcfg=1
 for v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
   case $v in GIT_CEILING_DIRECTORIES|GIT_DISCOVERY_ACROSS_FILESYSTEM) ;; *) unset "$v" ;; esac
 done
@@ -178,8 +183,10 @@ D() { GIT_INDEX_FILE=$tmpidx G diff --no-ext-diff --no-textconv "$@"; }
 ncommits=$(G rev-list --count "$mb..$head") || die 4 "git rev-list failed"
 status="" tracked_dirty="" untracked=""
 if [[ -z $hd ]]; then
-  status=$(G status --porcelain -uall) || die 4 "git status failed"
-  tracked_dirty=$(D --name-only HEAD --) || die 4 "git diff failed"
+  # A submodule's move shows even when config or .gitmodules hides it; the
+  # uncommitted diff leaves out files changed inside a submodule.
+  status=$(G status --porcelain -uall --ignore-submodules=none) || die 4 "git status failed"
+  tracked_dirty=$(D --name-only --ignore-submodules=dirty HEAD --) || die 4 "git diff failed"
   untracked=$(G ls-files -o --exclude-standard --) || die 4 "git ls-files failed"
 fi
 
@@ -188,15 +195,53 @@ qx=""
 for e in ${excl[@]+"${excl[@]}"}; do qx+=" ':(top,exclude)$e'"; done
 gc="git"
 [[ $top == "$here_top" ]] || gc="git -C '$top'"
-# Under --head the commit is someone else's: their files must not reach the
-# person's textconv or external diff drivers.
+# A reviewer reads the files' own bytes: no textconv or external diff driver
+# runs on them, and under --head the commit is someone else's.
 # This checkout's .gitmodules, or the person's config, could set a submodule's
-# ignore = all and hide its move.
-dx="" sm=()
-[[ -z $hd ]] || { dx=" --no-textconv --no-ext-diff --ignore-submodules=none"; sm=(--ignore-submodules=none); }
+# ignore = all and hide its move, and diff.submodule = diff would diff its
+# files with the drivers on.
+dx=" --no-textconv --no-ext-diff --ignore-submodules=none --submodule=short" sm=(--ignore-submodules=none)
+# In default permission mode --no-textconv and --ignore-submodules=none each
+# make a read: line ask for approval, so a checked-out branch's lines carry
+# them only when its diff needs them.
+# The textconvs the person's config sets, one config key a line, and whether
+# diff.submodule would diff a submodule's own files (with the drivers on).
+tcs=$'\n'$(G config --name-only --get-regexp '^diff\..*\.textconv$')$'\n'
+dsub=$(G config --get diff.submodule)
+[[ -z $envcfg ]] || dsub=diff
+sub_re='^:(160000 |[0-7]{6} 160000 )'
+needs() { # <diff args...>: the flags the read: line for that diff needs; a flag whose git call fails is added
+  local f="" sub="" a v raw rd ok=""
+  if ! raw=$(D --raw --no-renames --ignore-submodules=none "$@" "${ps[@]}"); then
+    printf '%s' "$dx"; return
+  fi
+  if printf '%s\n' "$raw" | grep -qE "$sub_re"; then
+    # A move, which ignore = all would hide; else files changed inside one.
+    if ! rd=$(D --raw --no-renames --ignore-submodules=dirty "$@" "${ps[@]}") || printf '%s\n' "$rd" | grep -qE "$sub_re"; then
+      sub=" --ignore-submodules=none --submodule=short"
+    elif [[ -n $dsub && $dsub != short ]]; then
+      sub=" --submodule=short"
+    fi
+  fi
+  if [[ -n $envcfg ]]; then f=" --no-textconv"
+  elif [[ $tcs != $'\n\n' ]]; then
+    # A value of set, unset or unspecified may also be a driver's name. An
+    # empty path closes the list, so a failed git call reads as one.
+    while IFS= read -r -d '' a && IFS= read -r -d '' a && IFS= read -r -d '' v; do
+      if [[ -z $a$v ]]; then ok=1; break; fi
+      if [[ $tcs == *$'\n'"diff.$v.textconv"$'\n'* ]]; then ok=1; f=" --no-textconv"; break; fi
+    done < <( (set -o pipefail; D --name-only -z --no-renames "${sm[@]}" "$@" "${ps[@]}" | G check-attr -z --stdin diff) && printf '\0\0\0')
+    [[ -n $ok ]] || f=" --no-textconv"
+  fi
+  printf '%s' "$f --no-ext-diff$sub"
+}
 reads=()
-[[ $ncommits -eq 0 ]] || reads+=("$gc diff$dx $mb $head -- :/$qx")
-[[ -z $tracked_dirty ]] || reads+=("$gc diff $head -- :/$qx")
+if [[ -n $hd ]]; then
+  [[ $ncommits -eq 0 ]] || reads+=("$gc diff$dx $mb $head -- :/$qx")
+else
+  [[ $ncommits -eq 0 ]] || reads+=("$gc diff$(needs "$mb" "$head") $mb $head -- :/$qx")
+  [[ -z $tracked_dirty ]] || reads+=("$gc diff$(needs "$head") $head -- :/$qx")
+fi
 
 warnings=()
 CAP=200
@@ -238,7 +283,7 @@ for spec in committed uncommitted; do
       warnings+=("a file diffs as binary only because .gitattributes says so, and its name can't go in a command: open it with Read")
     else
       warnings+=("a file diffs as binary only because .gitattributes says so; the read: line with --text shows it (if that's refused, open the file with Read)")
-      reads+=("$gc diff --text $range -- ':(top,literal)$p'")
+      reads+=("$gc diff --text$dx $range -- ':(top,literal)$p'")
     fi
   done < <(binaries "${args[@]}")
 done
@@ -294,8 +339,8 @@ if has '(^"?|/)claude(\.local)?\.md"?$'; then
   warnings+=("the diff changes CLAUDE.md, which sets this repo's rules")
 fi
 if [[ ${#excl[@]} -gt 0 && -n $changed ]]; then
-  kept=$( { [[ $ncommits -eq 0 ]] || G diff --name-only "$mb" "$head" "${ps[@]}"
-            D --name-only HEAD "${ps[@]}"; G ls-files -o --exclude-standard "${ps[@]}"; } | sed '/^$/d' | sort -u)
+  kept=$( { [[ $ncommits -eq 0 ]] || G diff "${sm[@]}" --name-only "$mb" "$head" "${ps[@]}"
+            D --name-only --ignore-submodules=dirty HEAD "${ps[@]}"; G ls-files -o --exclude-standard "${ps[@]}"; } | sed '/^$/d' | sort -u)
   nall=$(printf '%s\n' "$changed" | wc -l | tr -d ' ')
   nkept=$(printf '%s\n' "$kept" | sed '/^$/d' | wc -l | tr -d ' ')
   if [[ $nkept -eq 0 ]]; then
