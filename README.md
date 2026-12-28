@@ -39,6 +39,8 @@ You don't need kit or Claude Code to contribute.
 ```
 A repo that asks contributors to use kit replaces the second line with what it asks, for example: "Before you open a PR, run `/kit:review` on your branch. That needs Claude Code with kit installed."
 
+In a public repo, `/kit:setup` checks for a link to kit's README in a README or CONTRIBUTING file at the top, in `.github/` or in `docs/` (`KIT-CONTRIBUTING`), and offers to add these lines when there's none. A repo that doesn't want them states `- KIT-CONTRIBUTING: <reason>` under `## Not used`.
+
 ## Using kit in a repo
 
 A repo can require kit for everyone who works in it, or one person can turn it on just for themselves. Either way, everyone runs the same kit release: see [Which kit you run](#which-kit-you-run).
