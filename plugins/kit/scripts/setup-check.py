@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a repo's kit setup (the install, the roadmap and the spec flow), writing nothing.
+"""Check a repo's kit setup (the install, the contributor text, the roadmap and the spec flow), writing nothing.
 
   setup-check.py [--repo DIR] [--fast]
 
@@ -57,6 +57,7 @@ MACHINE_TIMEOUT = 60
 CHECKS = [
     ("KIT-SETTINGS", "install", True),
     ("KIT-RELEASE", "install", True),
+    ("KIT-CONTRIBUTING", "contributing", False),
     ("RM-LABELS", "roadmap", False),
     ("RM-MILESTONES", "roadmap", False),
     ("RM-PROJECT", "roadmap", False),
@@ -97,6 +98,17 @@ GROUPS = ("roadmap", "spec")
 RETIRED = {"SF-KEY", "SF-SECRET", "SF-DEPENDABOT"}
 # Rules that need the Spec workflow: skipped only with it (apply_optouts).
 CI_RULES = ("SF-PROTECT-SPEC", "SF-PROTECT-UPTODATE")
+# Opt-outs honored without the code-owner guard: a check that protects nothing, so skipping it hides no protection.
+# apply_optouts handles each on its own, outside the guarded loop.
+UNGUARDED = {"KIT-CONTRIBUTING"}
+# KIT-CONTRIBUTING: where GitHub looks for a README or contributing guide, and the names it reads there.
+CONTRIB_DIRS = ("", ".github/", "docs/")
+CONTRIB_NAME = re.compile(r"(?:readme|contributing)(?:\.[a-z0-9]{1,10})?", re.I | re.ASCII)
+CONTRIB_MAX = 8
+# A link to kit's README: the repo's page (any fragment or query) or its README's blob. Every variable part is
+# bounded, so a crafted file can't make the scan slow; ASCII-only case folding, so no look-alike letter matches.
+KIT_LINK = re.compile(r"(?<![\w./:%?#=&~+@-])https?://(?:www\.)?github\.com/jbrecht/kit(?:\.git)?"
+                      r"(?:/blob/[A-Za-z0-9._-]{1,100}/README\.md)?/?(?![\w-]|[./][\w-])", re.I | re.ASCII)
 
 QUERY_REPO = """query SetupRepo($owner: String!, $name: String!, $projectOwner: String!, $projectNumber: Int!, $named: Boolean!) {
   repository(owner: $owner, name: $name) {
@@ -553,11 +565,13 @@ def extra_paths(value):
     """The paths on a Code owned workflow's extra= line, or None unless it's the one form spec-flow.md gives:
     a JSON list, as json.dumps writes it, of at most EXTRA_MAX plain paths from the repo's top. Nothing else
     may reach that line: it's shell that runs on pull_request_target."""
+    if value.count("[") != 1 or "{" in value:
+        return None     # no path holds a [ or {, so a valid list has one [ and no {: nothing nested gets parsed
     try:
         paths = json.loads(value)
-    except ValueError:
-        return None
-    if not isinstance(paths, list) or len(paths) > EXTRA_MAX or json.dumps(paths) != value:
+        if not isinstance(paths, list) or len(paths) > EXTRA_MAX or json.dumps(paths) != value:
+            return None
+    except (ValueError, RecursionError):
         return None
     for p in paths:
         if not isinstance(p, str) or len(p) > 200 or not EXTRA_PATH.fullmatch(p) or \
@@ -583,6 +597,23 @@ def fenced_block(text, first_line):
             continue
         block.append(ln)
     return None
+
+
+def links_kit(text):
+    """Whether text, outside HTML comments (GitHub hides them), links to kit's README. A comment never closed
+    runs to the end, as GitHub renders it."""
+    shown, i = [], 0
+    while True:
+        j = text.find("<!--", i)
+        if j < 0:
+            shown.append(text[i:])
+            break
+        shown.append(text[i:j])
+        k = text.find("-->", j + 4)
+        if k < 0:
+            break
+        i = k + 3
+    return KIT_LINK.search("\n".join(shown)) is not None
 
 
 def norm_workflow(lines, default_branch, cite, comments=True):
@@ -831,7 +862,7 @@ class Check:
     def settings(text):
         try:
             return json.loads(text) if text else None
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
 
     @staticmethod
@@ -914,6 +945,64 @@ class Check:
                 oid = (t.get("target") or {}).get("oid") or t.get("oid")
                 return tag, oid, None
         return tag, None, "not among kit's newest tags"
+
+    # --- contributor text
+
+    def check_contributing(self):
+        """KIT-CONTRIBUTING: a public repo that uses kit links to kit's README from its README or contributing
+        guide (kit's README › Contributing to a repo that uses kit). It reads the local base, never the checkout,
+        and only names files in its evidence, never their text."""
+        cid = "KIT-CONTRIBUTING"
+        if self.fast:
+            return
+        s = self.settings(self.base_blob(".claude/settings.json")[0])
+        enabled = isinstance(s, dict) and self.enabled(s)
+        if not enabled and self.personal:
+            self.set(cid, "skipped", "kit is installed just for you, so the repo doesn't tell contributors about it")
+            return
+        if not self.base_oid:
+            self.set(cid, "unchecked", "no local base to read the README from")
+            return
+        names, unread = [], []
+        for d in CONTRIB_DIRS:
+            r = self.git("ls-tree", "-z", "--full-tree", self.base_oid, *(("--", d) if d else ()))
+            if r.returncode != 0:
+                unread.append("the local base's %s can't be listed" % (d or "top level"))
+                continue
+            for entry in r.stdout.decode("utf-8", "replace").split("\0"):
+                kind, _, path = entry.partition("\t")
+                # A folder such as docs/contributing/ is no file to read; a link or a gitlink is, and can't be.
+                if kind.split(" ")[1:2] != ["tree"] and path.startswith(d) and CONTRIB_NAME.fullmatch(path[len(d):]):
+                    names.append(path)
+        for rel in names[:CONTRIB_MAX]:
+            text, why = self.base_blob(rel)
+            if text is None:
+                unread.append("%s: %s" % (clean(rel, 60), why))
+            elif links_kit(text):
+                self.set(cid, "done", "the local base's %s links to kit's README" % clean(rel, 60))
+                return
+        if len(names) > CONTRIB_MAX:
+            unread.append("%d more README and CONTRIBUTING files than this check reads (%d)" % (
+                len(names) - CONTRIB_MAX, CONTRIB_MAX))
+        vis = self.rq("repository", "visibility")
+        if vis in ("PRIVATE", "INTERNAL"):
+            self.set(cid, "skipped", "the repo is %s, so nobody outside it reads its contributing guide" % vis.lower())
+            return
+        none = "no README or CONTRIBUTING file on the local base links to kit's README"
+        if vis != "PUBLIC":
+            self.set(cid, "unchecked", "%s, and the repo's visibility can't be read (%s)" % (
+                none, self.origin_why or self.repo_why("visibility")))
+            return
+        optout = "state \"%s: <reason>\" under ## Not used in %s" % (cid, OPTOUT_FILE)
+        if unread:
+            self.set(cid, "unchecked", "the repo is public, and no README or CONTRIBUTING file this check could read "
+                     "links to kit's README, but %s; put kit's text in a file it can read, or %s" % (
+                         "; ".join(unread[:3]), optout))
+            return
+        read = ", ".join(clean(n, 60) for n in names) or "none there"
+        self.set(cid, "missing", "the repo is public%s, but %s (at the top, in .github/ or in docs/; read: %s): "
+                 "/kit:setup proposes kit's text for contributors, or %s" % (
+                     "" if enabled else " (its default branch doesn't enable kit yet)", none, read, optout))
 
     # --- roadmap
 
@@ -1152,7 +1241,7 @@ class Check:
         else:
             try:
                 cfg = json.loads(spec_json)
-            except ValueError as e:
+            except (ValueError, RecursionError) as e:
                 cfg = None
                 self.set("SF-CONFIG", "drifted", ".spec.json isn't JSON (%s)" % clean(e, 60))
             if cfg is not None and not isinstance(cfg, dict):
@@ -2108,7 +2197,13 @@ class Check:
                                         "\"%s: not used, because …\" under ## Not used in %s" % (g, OPTOUT_FILE))
             elif g in stated:
                 self.warnings.append("opt-out %s isn't honored: some of it is set up" % q(g, 40))
-        singles = [k for k in stated if k in IDS and k not in GUARDS and GROUP[k] != "install"]
+        for k in sorted(UNGUARDED & set(stated)):
+            status = self.res.get(k, ("",))[0]
+            if status == "done":
+                self.warnings.append("opt-out %s is stated, but that step is done" % q(k, 40))
+            elif status in ("missing", "unchecked"):
+                self.set(k, "skipped", "stated: %s%s" % (q(stated[k]), tag))
+        singles = [k for k in stated if k in IDS and k not in GUARDS and k not in UNGUARDED and GROUP[k] != "install"]
         if not singles:
             return
         if not self.fast:
@@ -2211,6 +2306,7 @@ class Check:
         self.fetch()
         self.align_base()
         self.check_install()
+        self.check_contributing()
         self.check_roadmap()
         self.check_spec()
         self.apply_optouts()

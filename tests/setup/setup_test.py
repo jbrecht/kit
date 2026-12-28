@@ -121,6 +121,11 @@ SWITCH = """## Spec
 - Guideline: G1 in `docs/guidelines.md`, "The spec says what is true now"
 """
 
+SKILL = os.path.join(KIT, "plugins", "kit", "skills", "setup", "SKILL.md")
+# kit's text for a repo's contributing guide, as kit:setup ships it (KIT-CONTRIBUTING)
+CONTRIB = "\n".join(sc.fenced_block(read(SKILL), "## Claude Code and kit")) + "\n"
+README = "# Widgets\n\n" + CONTRIB
+
 SETTINGS = json.dumps({
     "enabledPlugins": {"kit@jbrecht": True},
     "extraKnownMarketplaces": {"jbrecht": {"source": {"source": "github", "repo": "jbrecht/kit"}, "autoUpdate": True}},
@@ -148,6 +153,7 @@ def done_files():
         ".github/workflows/code-owned.yml": flow_owned_workflow(),
         ".spec.json": json.dumps({"spec": "docs/spec", "changes": "docs/changes"}) + "\n",
         "CLAUDE.md": CLAUDE_MD,
+        "README.md": README,
         "docs/spec/open-questions.md": "# Open questions (OQ)\n\n### OQ-1: Do widgets come in blue?\n",
         "docs/changes/.keep": "",
         "docs/target-spec.md": "# Widgets\n",
@@ -933,7 +939,7 @@ class Statuses(Base):
             self.assertEqual(r.st(cid), "unchecked", "%s: %s" % (cid, r.ev(cid)))
 
     def test_non_admin_group_line(self):
-        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md")}
+        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md", "README.md")}
         repo = self.repo(files=files)
         self.non_admin(repo)
         repo.gh_repo["rulesets"]["nodes"] = []
@@ -1109,7 +1115,7 @@ class Statuses(Base):
         self.assertEqual(r.st("roadmap"), "unchecked", r.out)
 
     def test_visible_spec_rule_keeps_the_group(self):
-        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md")}
+        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md", "README.md")}
         repo = self.repo(files=files)
         self.non_admin(repo)
         repo.gh_repo["rulesets"]["nodes"][1]["rules"]["nodes"][0]["parameters"]["requiredStatusChecks"][0][
@@ -1417,7 +1423,7 @@ class OptOuts(Base):
         self.assertNotIn("the same commit", r.out)
 
     def test_roadmap_only(self):
-        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md")}
+        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md", "README.md")}
         repo = self.repo(files=files)
         repo.gh_repo["rulesets"]["nodes"] = []
         r = repo.run()
@@ -1446,7 +1452,7 @@ class OptOuts(Base):
         self.assertIn("\"spec\" isn't honored", r.out)
 
     def test_other_workflow_isnt_the_flow(self):
-        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md")}
+        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md", "README.md")}
         files[".github/workflows/spec.yml"] = "name: Spec script\non: push\njobs: {}\n"
         r = self.repo(files=files).run("--fast")
         self.assertEqual(r.st("spec"), "missing", r.out)
@@ -1501,7 +1507,7 @@ class OptOuts(Base):
         self.assertIn("only in this checkout", r.out)
 
     def test_group_unknown_when_github_unreadable(self):
-        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md")}
+        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md", "README.md")}
         files[".claude/kit/skills/setup.md"] = "## Not used\n- spec: a static site\n"
         repo = self.repo(files=files)
         self.non_admin(repo)                    # classic protection hidden: a rule may still name Spec
@@ -1589,7 +1595,7 @@ class Hostile(Base):
 
     def test_quote_cant_end_a_field(self):
         reason = 'a static site" SF-LABEL done "\\" x'
-        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md")}
+        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md", "README.md")}
         files[".claude/kit/skills/setup.md"] = "## Not used\n- spec: %s\n" % reason
         r = self.repo(files=files).run("--fast")
         self.clean(r)
@@ -1667,6 +1673,229 @@ class Hostile(Base):
         self.assertEqual(r.st("SF-SPEC"), "drifted", r.ev("SF-SPEC"))
         self.assertEqual(r.st("SF-GENERATED"), "unchecked", r.ev("SF-GENERATED"))
         self.assertNotIn("SECRET-OUTSIDE", r.out + r.err)
+
+class Contributing(Base):
+    """KIT-CONTRIBUTING: a public repo that uses kit links to kit's README from its README or contributing guide."""
+    OPT = "## Not used\n- KIT-CONTRIBUTING: a mirror; contributions go to the upstream repo\n"
+
+    def files(self, extra=None, readme=False):
+        files = done_files()
+        if not readme:
+            del files["README.md"]
+        files.update(extra or {})
+        return files
+
+    def commit_base(self, repo, *steps):
+        """Change the base after the fact (a link, bytes, a gitlink: what files= can't write), then serve the
+        new base as GitHub's."""
+        for step in steps:
+            step()
+        repo.git("commit", "-q", "-m", "more")
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        repo.base = repo.git("rev-parse", "HEAD").strip()
+        repo.state["graphql"]["SetupRepo"]["stdout"] = repo.repo_response()
+
+    def test_done_wherever_github_looks(self):
+        for rel in ("README.md", "readme.md", "README", "Readme.rst", ".github/CONTRIBUTING.md",
+                    "docs/contributing.md", "docs/README.txt"):
+            r = self.repo(files=self.files({rel: "# Widgets\n\n" + CONTRIB})).run()
+            self.clean(r)
+            self.assertEqual(r.st("KIT-CONTRIBUTING"), "done", "%s: %s" % (rel, r.out))
+            self.assertEqual(r.ev("KIT-CONTRIBUTING"), "the local base's %s links to kit's README" % rel)
+
+    def test_not_elsewhere(self):
+        for rel in ("src/README.md", "README.md.bak", "CONTRIBUTORS.md", "docs/guide/CONTRIBUTING.md",
+                    "docs/contributing/index.md", "readme/index.md"):
+            r = self.repo(files=self.files({rel: CONTRIB})).run()
+            self.clean(r)
+            self.assertEqual(r.st("KIT-CONTRIBUTING"), "missing", "%s: %s" % (rel, r.out))
+
+    def test_missing(self):
+        r = self.repo(files=self.files()).run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "missing", r.out)
+        self.assertIn("read: none there", r.ev("KIT-CONTRIBUTING"))
+        self.assertIn('state "KIT-CONTRIBUTING: <reason>" under ## Not used', r.ev("KIT-CONTRIBUTING"))
+        self.assertEqual(r.rc, 1)
+        for text in ("# Widgets\n", "See https://github.com/jbrecht/kit-tools.\n",
+                     "<!-- " + CONTRIB + " -->\n", "Draft below.\n<!--\n" + CONTRIB):
+            r = self.repo(files=self.files({"README.md": text, ".github/CONTRIBUTING.md": "Be kind.\n"})).run()
+            self.clean(r)
+            self.assertEqual(r.st("KIT-CONTRIBUTING"), "missing", r.out)
+            self.assertIn("read: README.md, .github/CONTRIBUTING.md", r.ev("KIT-CONTRIBUTING"))
+
+    def test_reads_the_base_not_the_checkout(self):
+        r = self.repo(files=self.files(), worktree={"README.md": CONTRIB}).run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "missing", r.out)
+        r = self.repo(files=self.files(readme=True), worktree={"README.md": "# Widgets\n"}).run()
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "done", r.out)
+
+    def test_private_and_internal(self):
+        for vis in ("PRIVATE", "INTERNAL"):
+            repo = self.repo(files=self.files())
+            repo.gh_repo["visibility"] = vis
+            r = repo.run()
+            self.clean(r)
+            self.assertEqual(r.st("KIT-CONTRIBUTING"), "skipped", r.out)
+            self.assertIn("the repo is %s" % vis.lower(), r.ev("KIT-CONTRIBUTING"))
+        repo = self.repo(files=self.files(readme=True))
+        repo.gh_repo["visibility"] = "PRIVATE"
+        self.assertEqual(repo.run().st("KIT-CONTRIBUTING"), "done")
+
+    def test_just_for_you(self):
+        repo = self.repo(files={".gitignore": ".claude/settings.local.json\n"},
+                         worktree={".claude/settings.local.json": SETTINGS})
+        repo.install(SHA, scope="local")
+        r = repo.run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "skipped", r.out)
+        self.assertIn("just for you", r.ev("KIT-CONTRIBUTING"))
+
+    def test_mid_setup(self):
+        # The default branch doesn't enable kit yet: the text goes in the same PR as the settings.
+        files = self.files()
+        del files[".claude/settings.json"]
+        r = self.repo(files=files, worktree={".claude/settings.json": SETTINGS}).run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "missing", r.out)
+        self.assertIn("(its default branch doesn't enable kit yet)", r.ev("KIT-CONTRIBUTING"))
+        files[".claude/settings.json"] = "[" * 500000     # parsing it can't crash the check
+        r = self.repo(files=files).run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "missing", r.out)
+        self.assertEqual(r.st("KIT-SETTINGS"), "drifted", r.out)
+
+    def test_unchecked(self):
+        repo = self.repo(files=self.files())
+        repo.gh_repo["visibility"] = None
+        r = repo.run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "unchecked", r.out)
+        self.assertIn("the repo's visibility can't be read", r.ev("KIT-CONTRIBUTING"))
+        r = self.repo(files=self.files(), url="https://example.com/octo/widgets.git").run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "unchecked", r.out)
+        self.assertIn("origin isn't a github.com remote", r.ev("KIT-CONTRIBUTING"))
+        self.assertEqual(r.calls, [])
+        r = self.repo(files=self.files({"README.md": "x" * (sc.MAX_READ + 1)})).run()
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "unchecked", r.out)
+        self.assertIn("README.md: over 1 MB", r.ev("KIT-CONTRIBUTING"))
+
+    def test_link_and_bytes_on_the_base(self):
+        repo = self.repo(files=self.files({"docs/index.md": CONTRIB}))
+
+        def link():
+            os.symlink("docs/index.md", os.path.join(repo.top, "README.md"))
+            repo.git("add", "README.md")
+
+        def latin1():
+            with open(os.path.join(repo.top, "CONTRIBUTING.md"), "wb") as f:
+                f.write(b"caf\xe9 " + CONTRIB.encode())
+            repo.git("add", "CONTRIBUTING.md")
+        self.commit_base(repo, link, latin1)
+        r = repo.run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "unchecked", r.out)
+        self.assertIn("CONTRIBUTING.md: not UTF-8; README.md: not a regular file", r.ev("KIT-CONTRIBUTING"))
+        repo.gh_repo["visibility"] = "PRIVATE"
+        self.assertEqual(repo.run().st("KIT-CONTRIBUTING"), "skipped")
+
+    def test_gitlinks_arent_read(self):
+        repo = self.repo(files={".claude/settings.json": SETTINGS})
+
+        def gitlinks():
+            for rel in ("docs", ".github/CONTRIBUTING.md"):
+                repo.git("update-index", "--add", "--cacheinfo", "160000,%s,%s" % (repo.base, rel))
+        self.commit_base(repo, gitlinks)
+        r = repo.run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "unchecked", r.out)
+        self.assertIn(".github/CONTRIBUTING.md: not a regular file", r.ev("KIT-CONTRIBUTING"))
+        self.assertNotIn("docs", r.ev("KIT-CONTRIBUTING").replace("in docs/", ""))
+
+    def test_more_files_than_it_reads(self):
+        many = {"%s.%s" % (n, x): "# %s\n" % n for n in ("README", "CONTRIBUTING") for x in ("md", "txt", "rst")}
+        many.update({".github/README.md": "#\n", ".github/CONTRIBUTING.md": "#\n", "docs/README.md": "#\n"})
+        r = self.repo(files=self.files(many)).run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "unchecked", r.out)
+        self.assertIn("1 more README and CONTRIBUTING files than this check reads (8)", r.ev("KIT-CONTRIBUTING"))
+        many["CONTRIBUTING.md"] = CONTRIB          # the first it reads
+        self.assertEqual(self.repo(files=self.files(many)).run().st("KIT-CONTRIBUTING"), "done")
+
+    def test_opt_out(self):
+        # Honored without CODEOWNERS or any protection: skipping it hides nothing.
+        files = self.files({".claude/kit/skills/setup.md": self.OPT, ".github/CODEOWNERS": "* @someone-else\n"})
+        repo = self.repo(files=files)
+        repo.gh_repo["rulesets"]["nodes"] = []
+        r = repo.run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "skipped", r.out)
+        self.assertEqual(r.ev("KIT-CONTRIBUTING"), 'stated: "a mirror; contributions go to the upstream repo"')
+        self.assertNotIn("KIT-CONTRIBUTING", "\n".join(ln for ln in r.out.splitlines() if ln.startswith("warning:")))
+        # ... also over unchecked
+        repo = self.repo(files=self.files({".claude/kit/skills/setup.md": self.OPT, "README.md": "x" * (sc.MAX_READ + 1)}))
+        self.assertEqual(repo.run().st("KIT-CONTRIBUTING"), "skipped")
+        # ... and only from the default branch
+        r = self.repo(files=self.files(), worktree={".claude/kit/skills/setup.md": self.OPT}).run()
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "missing", r.out)
+        self.assertIn('opt-out "KIT-CONTRIBUTING" is only in this checkout', r.out)
+        # Stated while done: a warning, the status stands.
+        r = self.repo(files=self.files({".claude/kit/skills/setup.md": self.OPT}, readme=True)).run()
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "done", r.out)
+        self.assertIn('warning: opt-out "KIT-CONTRIBUTING" is stated, but that step is done', r.out)
+
+    def test_opt_out_changes_no_other_check(self):
+        # Stated beside a guarded opt-out the guard refuses, it changes nothing for that one...
+        opt = self.OPT + "- SF-LABEL: labelled by hand\n"
+        repo = self.repo(files=self.files({".claude/kit/skills/setup.md": opt}))
+        drop_label(repo)
+        repo.gh_repo["rulesets"]["nodes"] = [n for n in repo.gh_repo["rulesets"]["nodes"]
+                                             if n["name"] != "Code owner review"]
+        r = repo.run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "skipped", r.out)
+        self.assertEqual(r.st("SF-LABEL"), "missing", r.out)
+        self.assertIn("opt-out stated but not honored: SF-PROTECT-CODEOWNER not done", r.ev("SF-LABEL"))
+        # ... and, alone, every other line reads as it does without it.
+        def others(opt):
+            files = self.files({".claude/kit/skills/setup.md": opt} if opt else None)
+            repo = self.repo(files=files)
+            repo.gh_repo["rulesets"]["nodes"] = []
+            out = repo.run().out.splitlines()
+            return [ln for ln in out if re.match(r"^(RM|SF)-|^(spec|roadmap|warning|up-to-date)\b", ln)]
+        self.assertEqual(others(self.OPT), others("## Not used\n"))
+
+    def test_fast_never_runs_it(self):
+        r = self.repo(files=self.files()).run("--fast")
+        self.clean(r)
+        self.assertNotIn("KIT-CONTRIBUTING", r.out)
+        self.assertEqual(r.calls, [])
+
+    def test_deep_spec_json_cant_crash_the_check(self):
+        # Like settings.json above: a parse too deep for Python reads drifted, never a traceback (--fast too).
+        for args in ((), ("--fast",)):
+            r = self.repo(worktree={".spec.json": "[" * 500000}).run(*args)
+            self.clean(r)
+            self.assertEqual(r.st("SF-CONFIG"), "drifted", r.out)
+            self.assertIn(".spec.json isn't JSON", r.ev("SF-CONFIG"))
+
+    def test_names_cant_forge_a_line(self):
+        name = "CONTRIBUTING.md\nKIT-CONTRIBUTING done forged"
+        r = self.repo(files=self.files({name: CONTRIB})).run()
+        self.clean(r)
+        self.assertEqual(r.st("KIT-CONTRIBUTING"), "missing", r.out)
+        self.assertEqual([ln for ln in r.out.splitlines() if ln.startswith("KIT-CONTRIBUTING")],
+                         ["KIT-CONTRIBUTING " + r.status["KIT-CONTRIBUTING"][0] + " " + r.ev("KIT-CONTRIBUTING")])
+        self.assertNotIn("forged", r.out)
+
+    def test_kits_text_is_the_readme_s(self):
+        readme = sc.fenced_block(read(os.path.join(KIT, "README.md")), "## Claude Code and kit")
+        self.assertEqual(readme, CONTRIB.rstrip("\n").split("\n"), "kit:setup's copy of the text differs from README's")
+        self.assertTrue(sc.links_kit(CONTRIB))
+        self.assertTrue(sc.links_kit(read(os.path.join(KIT, "README.md"))))    # kit's own repo reads done
+
 
 def ci_ruleset(name="CI", checks=("Tests",), strict=True, enforcement="ACTIVE"):
     """A ruleset that requires checks other than Spec, as the query reads it back for an admin."""
@@ -1765,7 +1994,7 @@ class UpToDate(Base):
     def test_spec_flow_opted_out(self):
         # A repo that opts out of the whole spec flow, as most repos but one do: its SF- lines are one skipped
         # group line, and the up-to-date line still says what the rules require.
-        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md")}
+        files = {k: v for k, v in done_files().items() if k in (".claude/settings.json", "CLAUDE.md", "README.md")}
         files[".claude/kit/skills/setup.md"] = "## Not used\n- spec: not used, because it's a static site\n"
         repo = self.repo(files=files)
         repo.gh_repo["rulesets"]["nodes"] = [repo.gh_repo["rulesets"]["nodes"][0], ci_ruleset()]
@@ -2144,6 +2373,46 @@ class Units(unittest.TestCase):
         self.assertIn("checks kit made while it was private", retired[0])
         for g in sc.GUARDS:
             self.assertIn(g, text)
+
+    def test_links_kit(self):
+        for text in ("https://github.com/jbrecht/kit", "[kit](https://github.com/jbrecht/kit)",
+                     "<https://github.com/jbrecht/kit#contributing-to-a-repo-that-uses-kit>",
+                     "[r](https://github.com/jbrecht/kit/blob/main/README.md#each-person-once)",
+                     "https://www.github.com/jbrecht/kit.git", "HTTPS://GitHub.com/JBrecht/Kit/",
+                     "See https://github.com/jbrecht/kit.", "http://github.com/jbrecht/kit?tab=readme-ov-file",
+                     '<a href="https://github.com/jbrecht/kit">kit</a>', "```\n[kit](https://github.com/jbrecht/kit)\n```",
+                     "<!-- old -->\nhttps://github.com/jbrecht/kit", "[kit]: https://github.com/jbrecht/kit/blob/v1.12.1/README.md"):
+            self.assertTrue(sc.links_kit(text), text)
+        for text in ("https://github.com/jbrecht/kit-tools", "https://github.com/jbrecht/kitchen",
+                     "https://github.com/jbrecht/kit/issues", "https://github.com/jbrecht/kit.md",
+                     "https://github.com/jbrecht/kit/blob/main/plugins/kit/README.md",
+                     "https://github.com/jbrecht/kit/blob/main/README.md.bak",
+                     "https://evil.example/?u=https://github.com/jbrecht/kit", "github.com/jbrecht/kit",
+                     "https://github.com/jbrecht/\u212ait", "https://github.com/xjbrecht/kit",
+                     "<!-- https://github.com/jbrecht/kit -->", "<!--\nhttps://github.com/jbrecht/kit"):
+            self.assertFalse(sc.links_kit(text), text)
+
+    def test_deep_json_is_refused(self):
+        self.assertIsNone(sc.extra_paths("[" * 500000))
+        self.assertIsNone(sc.extra_paths("[" * 120000 + "]" * 120000))  # loads takes it on 3.15; dumps overflows
+        self.assertIsNone(sc.extra_paths("[" + '{"a":' * 120000 + "1" + "}" * 120000 + "]"))  # objects nest too
+        self.assertEqual(sc.extra_paths('["docs/a.md", "b"]'), ["docs/a.md", "b"])
+
+    def test_contributing_names(self):
+        for name in ("README.md", "readme", "CONTRIBUTING.rst", "Contributing.markdown"):
+            self.assertTrue(sc.CONTRIB_NAME.fullmatch(name), name)
+        for name in ("README.md\n", "README.\u212a", "README.md.bak", "READMEx", "README.", "src/README.md",
+                     "contributing.abcdefghijk"):
+            self.assertFalse(sc.CONTRIB_NAME.fullmatch(name), name)
+
+    def test_links_kit_is_quick(self):
+        # Each copy behind a character the look-behind lets through, so every one starts a match.
+        for unit in ("(https://github.com/jbrecht/kit/blob/", "(https://github.com/jbrecht/kit/blob/main",
+                     "<!--", "(https://github.com/jbrecht/kit-"):
+            text = unit * (sc.MAX_READ // len(unit))
+            start = time.time()
+            sc.links_kit(text)
+            self.assertLess(time.time() - start, 1, unit)
 
     def test_lines_as_github_breaks_them(self):
         self.assertIsNone(sc.section("x\u2028## Not used\n- a: b\n", "Not used"))

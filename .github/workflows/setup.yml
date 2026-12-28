@@ -13,6 +13,7 @@ on:
       - plugins/kit/skills/roadmap/references/setup*.md
       - plugins/kit/skills/do-issue/**
       - plugins/kit/README.md
+      - README.md
       - tests/setup/**
       - .github/workflows/setup.yml
 
