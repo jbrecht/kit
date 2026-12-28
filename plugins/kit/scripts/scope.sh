@@ -211,13 +211,13 @@ dsub=$(G config --get diff.submodule)
 [[ -z $envcfg ]] || dsub=diff
 sub_re='^:(160000 |[0-7]{6} 160000 )'
 needs() { # <diff args...>: the flags the read: line for that diff needs; all of them if git fails
-  local f="" sub="" a v raw ok=""
+  local f="" sub="" a v raw rd ok=""
   if ! raw=$(D --raw --no-renames --ignore-submodules=none "$@" "${ps[@]}"); then
     printf '%s' "$dx"; return
   fi
   if printf '%s\n' "$raw" | grep -qE "$sub_re"; then
     # A move, which ignore = all would hide; else files changed inside one.
-    if D --raw --no-renames --ignore-submodules=dirty "$@" "${ps[@]}" | grep -qE "$sub_re"; then
+    if ! rd=$(D --raw --no-renames --ignore-submodules=dirty "$@" "${ps[@]}") || printf '%s\n' "$rd" | grep -qE "$sub_re"; then
       sub=" --ignore-submodules=none --submodule=short"
     elif [[ -n $dsub && $dsub != short ]]; then
       sub=" --submodule=short"

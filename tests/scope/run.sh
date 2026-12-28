@@ -631,7 +631,9 @@ echo b >> "$M/sub2/f.tc"
 sc "$M" --base origin/main
 check "a submodule with changed files, no diff.submodule" 0 "^   M sub2" "^read: git diff$NX $(hd "$M") -- :/"
 git -C "$M" config diff.submodule diff
+rm -f "$WD/pwned-tc"
 sc "$M" --base origin/main
+ok_if "scope.sh itself runs no textconv in a submodule" test ! -e "$WD/pwned-tc"
 check "a submodule with changed files, diff.submodule = diff" 0 "^read: git diff$NX --submodule=short $(hd "$M") -- :/"
 cmd=$(printf '%s\n' "$out" | sed -n 's/^read: //p' | sed -n 2p)
 rm -f "$WD/pwned-tc"
