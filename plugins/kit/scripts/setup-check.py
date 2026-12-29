@@ -601,7 +601,9 @@ def fenced_block(text, first_line):
 
 def links_kit(text):
     """Whether text, outside HTML comments (GitHub hides them), links to kit's README. A comment never closed
-    runs to the end, as GitHub renders it."""
+    runs to the end, as GitHub renders it. A URL in a code block or code span counts, though GitHub doesn't make
+    it a link: a reader still sees it, and telling code from prose would mean parsing each file's markup, where a
+    wrong guess reads missing for a repo that does link to kit."""
     shown, i = [], 0
     while True:
         j = text.find("<!--", i)

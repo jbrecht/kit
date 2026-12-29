@@ -2414,6 +2414,12 @@ class Units(unittest.TestCase):
                      '<a href="https://github.com/jbrecht/kit">kit</a>', "```\n[kit](https://github.com/jbrecht/kit)\n```",
                      "<!-- old -->\nhttps://github.com/jbrecht/kit", "[kit]: https://github.com/jbrecht/kit/blob/v1.12.1/README.md"):
             self.assertTrue(sc.links_kit(text), text)
+        # In code, a URL counts as it does in prose (links_kit's docstring says why).
+        for text in ("```sh\ngit clone https://github.com/jbrecht/kit\n```\n",
+                     "~~~\nhttps://github.com/jbrecht/kit\n~~~\n", "```\nhttps://github.com/jbrecht/kit\n",
+                     "Run:\n\n    git clone https://github.com/jbrecht/kit\n", "\thttps://github.com/jbrecht/kit\n",
+                     "Run `git ls-remote https://github.com/jbrecht/kit`.", "`https://github.com/jbrecht/kit`"):
+            self.assertTrue(sc.links_kit(text), text)
         for text in ("https://github.com/jbrecht/kit-tools", "https://github.com/jbrecht/kitchen",
                      "https://github.com/jbrecht/kit/issues", "https://github.com/jbrecht/kit.md",
                      "https://github.com/jbrecht/kit/blob/main/plugins/kit/README.md",
