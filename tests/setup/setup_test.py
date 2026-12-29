@@ -2374,6 +2374,37 @@ class Units(unittest.TestCase):
         for g in sc.GUARDS:
             self.assertIn(g, text)
 
+    def test_required_table_covers_every_check(self):
+        rows = {}
+        for ln in sc.section(read(SKILL).replace("### Required or optional", "## Required or optional")
+                             .replace("### The lines beside", "## The lines beside"), "Required or optional"):
+            if not ln.startswith("| `"):
+                continue
+            cells = [c.strip() for c in ln.strip("|").split("|")]
+            self.assertEqual(len(cells), 4, ln)
+            self.assertTrue(all(cells), ln)
+            for cid in re.findall(r"`([^`]+)`", cells[0]):
+                self.assertNotIn(cid, rows, "%s has two rows" % cid)
+                rows[cid] = cells[1]
+        # SF-EXT is only ever done or skipped, so it's never an item left.
+        self.assertEqual(set(rows), set(sc.IDS) - {"SF-EXT"} | set(sc.GROUPS))
+        self.assertNotRegex(read(SCRIPT), r'"SF-EXT", "(missing|drifted)"')
+        owned = {"SF-OWNED-WORKFLOW", "SF-OWNED-POLICY", "SF-PROTECT-OWNED"}
+        self.assertEqual({c for c in rows if rows[c].startswith("Optional")},
+                         {"KIT-CONTRIBUTING", "RM-MILESTONES", "RM-VIEWS", "RM-WORKFLOWS"} | owned | set(sc.GROUPS))
+        # The Code owned rule reads the script's own words for a rule a non-admin can't see past.
+        rule = read(SKILL).split("**The `Code owned` lines**", 1)[1].split("For example", 1)[0]
+        for words in ("nothing requires the Code owned check", "code-owner review required", "opt-out stated"):
+            self.assertIn("`%s`" % words, rule)
+            # The first two must start the evidence, as the rule says.
+            self.assertIn(words if words == "opt-out stated" else '"' + words, read(SCRIPT))
+        for cid in owned | {"SF-PROTECT-CODEOWNER"}:
+            self.assertIn("`%s`" % cid, rule)
+        self.assertFalse(sc.GUARDS & {c for c in rows if not rows[c].startswith("Required")})
+        for name in ("skills/roadmap/references/setup.md", "scripts/spec-flow.md"):
+            self.assertIn("`https://github.com/jbrecht/kit/blob/main/plugins/kit/%s`" % name, read(SKILL))
+            self.assertTrue(os.path.isfile(os.path.join(KIT, "plugins/kit", name)), name)
+
     def test_links_kit(self):
         for text in ("https://github.com/jbrecht/kit", "[kit](https://github.com/jbrecht/kit)",
                      "<https://github.com/jbrecht/kit#contributing-to-a-repo-that-uses-kit>",
